@@ -148,18 +148,16 @@ struct AgentVisualSpec {
 fn agent_visual_spec(agent_id: &str, tokens: UiTokens, dimmed: bool) -> AgentVisualSpec {
     let mono_fg = if dimmed {
         tokens.text_muted
-    } else if tokens.is_dark {
-        Color::from_rgb8(241, 245, 249)
     } else {
-        Color::from_rgb8(15, 23, 42)
+        tokens.text_primary
     };
 
     match agent_id {
         "claude-code" => AgentVisualSpec {
             bytes: ICON_CLAUDE_CODE,
             tint: None,
-            badge_bg: Color::from_rgba8(217, 119, 87, 0.14),
-            badge_border: Color::from_rgba8(217, 119, 87, 0.35),
+            badge_bg: Color::from_rgba8(217, 119, 87, 0.13),
+            badge_border: Color::from_rgba8(217, 119, 87, 0.28),
         },
         "claude-desktop" => AgentVisualSpec {
             bytes: ICON_CLAUDE_DESKTOP,
@@ -168,32 +166,33 @@ fn agent_visual_spec(agent_id: &str, tokens: UiTokens, dimmed: bool) -> AgentVis
             } else {
                 Color::from_rgb8(217, 119, 87)
             }),
-            badge_bg: Color::from_rgba8(217, 119, 87, 0.14),
-            badge_border: Color::from_rgba8(217, 119, 87, 0.32),
+            badge_bg: Color::from_rgba8(217, 119, 87, 0.13),
+            badge_border: Color::from_rgba8(217, 119, 87, 0.26),
         },
         "codex" => AgentVisualSpec {
             bytes: ICON_CODEX,
             tint: Some(if dimmed {
                 tokens.text_muted
-            } else if tokens.is_dark {
-                Color::from_rgb8(16, 185, 129)
             } else {
-                Color::from_rgb8(13, 148, 104)
+                tokens.brand_secondary
             }),
-            badge_bg: Color::from_rgba8(16, 185, 129, 0.13),
-            badge_border: Color::from_rgba8(16, 185, 129, 0.32),
+            badge_bg: tokens.brand_secondary_soft,
+            badge_border: Color {
+                a: 0.28,
+                ..tokens.brand_secondary
+            },
         },
         "gemini-cli" => AgentVisualSpec {
             bytes: ICON_GEMINI_CLI,
             tint: None,
-            badge_bg: Color::from_rgba8(66, 133, 244, 0.14),
-            badge_border: Color::from_rgba8(99, 102, 241, 0.34),
+            badge_bg: Color::from_rgba8(66, 133, 244, 0.12),
+            badge_border: Color::from_rgba8(66, 133, 244, 0.26),
         },
         "antigravity" => AgentVisualSpec {
             bytes: ICON_ANTIGRAVITY,
             tint: None,
-            badge_bg: Color::from_rgba8(99, 102, 241, 0.14),
-            badge_border: Color::from_rgba8(129, 140, 248, 0.35),
+            badge_bg: Color::from_rgba8(120, 140, 235, 0.12),
+            badge_border: Color::from_rgba8(120, 140, 235, 0.26),
         },
         "cursor" => AgentVisualSpec {
             bytes: ICON_CURSOR,
@@ -204,48 +203,51 @@ fn agent_visual_spec(agent_id: &str, tokens: UiTokens, dimmed: bool) -> AgentVis
         "copilot" => AgentVisualSpec {
             bytes: ICON_COPILOT,
             tint: Some(mono_fg),
-            badge_bg: Color::from_rgba8(148, 163, 184, 0.14),
+            badge_bg: tokens.bg_elevated,
             badge_border: tokens.border_strong,
         },
         "vscode" => AgentVisualSpec {
             bytes: ICON_VSCODE,
             tint: None,
-            badge_bg: Color::from_rgba8(0, 122, 204, 0.14),
-            badge_border: Color::from_rgba8(0, 122, 204, 0.34),
+            badge_bg: Color::from_rgba8(0, 122, 204, 0.12),
+            badge_border: Color::from_rgba8(0, 122, 204, 0.26),
         },
         "opencode" => AgentVisualSpec {
             bytes: ICON_OPENCODE,
             tint: Some(mono_fg),
-            badge_bg: Color::from_rgba8(129, 140, 248, 0.13),
-            badge_border: Color::from_rgba8(129, 140, 248, 0.30),
+            badge_bg: tokens.bg_elevated,
+            badge_border: tokens.border_strong,
         },
         "windsurf" => AgentVisualSpec {
             bytes: ICON_WINDSURF,
             tint: Some(if dimmed {
                 tokens.text_muted
             } else {
-                Color::from_rgb8(9, 182, 162)
+                tokens.brand_secondary
             }),
-            badge_bg: Color::from_rgba8(9, 182, 162, 0.14),
-            badge_border: Color::from_rgba8(9, 182, 162, 0.34),
+            badge_bg: tokens.brand_secondary_soft,
+            badge_border: Color {
+                a: 0.28,
+                ..tokens.brand_secondary
+            },
         },
         "kiro" => AgentVisualSpec {
             bytes: ICON_KIRO,
             tint: Some(if dimmed {
                 tokens.text_muted
             } else if tokens.is_dark {
-                Color::from_rgb8(167, 139, 250)
+                Color::from_rgb8(176, 148, 245)
             } else {
                 Color::from_rgb8(124, 58, 237)
             }),
-            badge_bg: Color::from_rgba8(144, 70, 255, 0.14),
-            badge_border: Color::from_rgba8(144, 70, 255, 0.34),
+            badge_bg: Color::from_rgba8(144, 70, 255, 0.12),
+            badge_border: Color::from_rgba8(144, 70, 255, 0.26),
         },
         "trae" => AgentVisualSpec {
             bytes: ICON_TRAE,
             tint: None,
-            badge_bg: Color::from_rgba8(50, 240, 140, 0.12),
-            badge_border: Color::from_rgba8(50, 240, 140, 0.30),
+            badge_bg: Color::from_rgba8(50, 210, 140, 0.11),
+            badge_border: Color::from_rgba8(50, 210, 140, 0.25),
         },
         "cline-roo" => AgentVisualSpec {
             bytes: ICON_CLINE_ROO,
@@ -255,17 +257,23 @@ fn agent_visual_spec(agent_id: &str, tokens: UiTokens, dimmed: bool) -> AgentVis
                 tokens.accent
             }),
             badge_bg: tokens.accent_soft,
-            badge_border: tokens.accent_border,
+            badge_border: Color {
+                a: 0.28,
+                ..tokens.accent
+            },
         },
         "shared-agents" => AgentVisualSpec {
             bytes: ICON_SHARED_AGENTS,
             tint: Some(if dimmed {
                 tokens.text_muted
             } else {
-                tokens.brand_secondary
+                tokens.accent
             }),
-            badge_bg: tokens.brand_secondary_soft,
-            badge_border: tokens.brand_secondary,
+            badge_bg: tokens.accent_soft,
+            badge_border: Color {
+                a: 0.28,
+                ..tokens.accent
+            },
         },
         _ => AgentVisualSpec {
             bytes: ICON_CUSTOM_AGENT,
@@ -275,7 +283,10 @@ fn agent_visual_spec(agent_id: &str, tokens: UiTokens, dimmed: bool) -> AgentVis
                 tokens.accent
             }),
             badge_bg: tokens.accent_soft,
-            badge_border: tokens.accent_border,
+            badge_border: Color {
+                a: 0.28,
+                ..tokens.accent
+            },
         },
     }
 }

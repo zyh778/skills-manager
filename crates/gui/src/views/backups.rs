@@ -4,11 +4,11 @@ use crate::icons::{agent_brand_badge, empty_hub_illustration, ui_icon, UiIcon};
 use crate::theme::{
     danger_button_style, hero_panel_style, pill_badge_style, primary_button_style,
     recessed_track_style, segmented_button_style, subtle_button_style, surface_card_style,
-    thin_scrollable_style, UiTokens,
+    thin_scrollable_style, UiTokens, FONT_MONO, FONT_UI_BOLD,
 };
 use chrono::Local;
 use iced::widget::{button, column, container, row, scrollable, text, Space};
-use iced::{Alignment, Color, Element, Length};
+use iced::{Alignment, Element, Length};
 use skills_manager_core::BackupKind;
 
 /// 滚动快照备份与一键回滚中心视图
@@ -42,20 +42,23 @@ pub fn view_backups<'a>(
             .align_y(Alignment::Center),
         )
         .padding([4, 10])
-        .style(pill_badge_style(tokens.bg_elevated, tokens.border))
+        .style(pill_badge_style(tokens.bg_elevated, tokens.border_strong))
     };
 
     let header = container(
         row![
             column![
-                text(s.nav_backups).size(22).color(tokens.text_primary),
+                text(s.nav_backups)
+                    .size(21)
+                    .font(FONT_UI_BOLD)
+                    .color(tokens.text_primary),
                 text(s.backups_subtitle).size(12).color(tokens.text_muted),
             ]
             .spacing(5),
             Space::with_width(Length::Fill),
             watcher_badge,
             button(text(s.btn_toggle_watcher).size(12))
-                .padding([7, 11])
+                .padding([7, 12])
                 .style(subtle_button_style(tokens, app.watcher_enabled))
                 .on_press(Message::ToggleWatcher),
             button(
@@ -66,7 +69,7 @@ pub fn view_backups<'a>(
                 .spacing(5)
                 .align_y(Alignment::Center),
             )
-            .padding([7, 11])
+            .padding([7, 12])
             .style(subtle_button_style(tokens, false))
             .on_press(Message::OpenPath(app.engine.paths.backups_dir())),
             button(ui_icon(UiIcon::Refresh, 14.0, tokens.text_secondary))
@@ -77,21 +80,21 @@ pub fn view_backups<'a>(
         .spacing(8)
         .align_y(Alignment::Center),
     )
-    .padding([14, 18])
+    .padding([16, 20])
     .width(Length::Fill)
     .style(hero_panel_style(tokens));
 
     let retention_seg = container(
         row![
-            button(text("10").size(11))
+            button(text("10").size(11).font(FONT_MONO))
                 .padding([4, 12])
                 .style(segmented_button_style(tokens, app.settings.max_backups == 10))
                 .on_press(Message::SetMaxBackups(10)),
-            button(text("20").size(11))
+            button(text("20").size(11).font(FONT_MONO))
                 .padding([4, 12])
                 .style(segmented_button_style(tokens, app.settings.max_backups == 20))
                 .on_press(Message::SetMaxBackups(20)),
-            button(text("50").size(11))
+            button(text("50").size(11).font(FONT_MONO))
                 .padding([4, 12])
                 .style(segmented_button_style(tokens, app.settings.max_backups == 50))
                 .on_press(Message::SetMaxBackups(50)),
@@ -108,28 +111,23 @@ pub fn view_backups<'a>(
         retention_seg,
         Space::with_width(Length::Fill),
         text(format!("{} {}", app.backups.len(), s.backups_count_suffix))
-            .size(12)
+            .size(11)
+            .font(FONT_MONO)
             .color(tokens.text_muted),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
 
-    let btn_fg = if tokens.is_dark {
-        Color::from_rgb8(9, 14, 24)
-    } else {
-        Color::WHITE
-    };
-
     let body: Element<'a, Message> = if app.backups.is_empty() {
         container(
             column![
-                empty_hub_illustration(280.0),
-                text(s.backups_empty).size(14).color(tokens.text_secondary),
+                empty_hub_illustration(300.0),
+                text(s.backups_empty).size(13).color(tokens.text_secondary),
             ]
             .spacing(14)
             .align_x(Alignment::Center),
         )
-        .padding(32)
+        .padding(36)
         .width(Length::Fill)
         .center_x(Length::Fill)
         .style(surface_card_style(tokens, false))
@@ -151,10 +149,13 @@ pub fn view_backups<'a>(
                 agent_brand_badge(&bk.agent_id, tokens, 34.0, false),
                 column![
                     row![
-                        container(text(kind_lbl).size(10).color(kind_fg))
+                        container(text(kind_lbl).size(10).font(FONT_MONO).color(kind_fg))
                             .padding([2, 7])
                             .style(pill_badge_style(kind_bg, kind_fg)),
-                        text(&bk.description).size(13).color(tokens.text_primary),
+                        text(&bk.description)
+                            .size(13)
+                            .font(FONT_UI_BOLD)
+                            .color(tokens.text_primary),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -162,7 +163,8 @@ pub fn view_backups<'a>(
                         "{local_time}   ·   {}",
                         bk.original_path.display()
                     ))
-                    .size(11)
+                    .size(10)
+                    .font(FONT_MONO)
                     .color(tokens.text_muted),
                 ]
                 .spacing(4)
@@ -175,13 +177,13 @@ pub fn view_backups<'a>(
             let actions = row![
                 button(
                     row![
-                        ui_icon(UiIcon::History, 12.0, btn_fg),
-                        text(s.btn_restore_backup).size(11),
+                        ui_icon(UiIcon::History, 12.0, tokens.accent_fg),
+                        text(s.btn_restore_backup).size(11).font(FONT_UI_BOLD),
                     ]
                     .spacing(5)
                     .align_y(Alignment::Center),
                 )
-                .padding([6, 11])
+                .padding([6, 12])
                 .style(primary_button_style(tokens))
                 .on_press(Message::RestoreBackup(bk.id.clone())),
                 button(ui_icon(UiIcon::External, 13.0, tokens.text_secondary))

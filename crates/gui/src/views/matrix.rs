@@ -2,63 +2,94 @@ use crate::app::{MatrixTab, Message, SkillsManagerApp};
 use crate::i18n::Strings;
 use crate::icons::{agent_brand_badge, empty_hub_illustration, ui_icon, UiIcon};
 use crate::theme::{
-    hero_panel_style, modern_input_style, pill_badge_style, primary_button_style,
+    hero_panel_style, kpi_chip, modern_input_style, pill_badge_style, primary_button_style,
     recessed_track_style, segmented_button_style, status_pill_button_style, subtle_button_style,
-    surface_card_style, thin_scrollable_style, UiTokens,
+    surface_card_style, thin_scrollable_style, UiTokens, FONT_MONO, FONT_UI_BOLD,
 };
 use iced::widget::{button, column, container, row, scrollable, text, text_input, Space};
-use iced::{Alignment, Color, Element, Length};
+use iced::{Alignment, Element, Length};
 use skills_manager_core::{AgentProfile, McpServerEntry, SkillEntry};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// 跨 Agent 矩阵总览视图（真实品牌图标列头 + 一键开关与加号复制安装）
+/// 跨 Agent 矩阵总览视图（仅展示本机已安装 Agent + 精密遥测顶栏）
 pub fn view_matrix<'a>(
     app: &'a SkillsManagerApp,
     tokens: UiTokens,
     s: Strings,
 ) -> Element<'a, Message> {
-    let btn_fg = if tokens.is_dark {
-        Color::from_rgb8(9, 14, 24)
-    } else {
-        Color::WHITE
-    };
+    let detected_agents = app.snapshot.agents.iter().filter(|a| a.detected).count();
+    let unique_skills: HashSet<String> = app
+        .snapshot
+        .skills
+        .iter()
+        .map(|sk| sk.canonical_key())
+        .collect();
+    let unique_mcps: HashSet<String> = app
+        .snapshot
+        .mcp_servers
+        .iter()
+        .map(|m| m.canonical_key())
+        .collect();
 
     let header_card = container(
         row![
             column![
-                text(s.nav_matrix).size(22).color(tokens.text_primary),
+                row![
+                    text(s.nav_matrix)
+                        .size(21)
+                        .font(FONT_UI_BOLD)
+                        .color(tokens.text_primary),
+                    Space::with_width(Length::Fixed(8.0)),
+                    kpi_chip(detected_agents.to_string(), "Agents", tokens.accent, tokens),
+                    kpi_chip(
+                        unique_skills.len().to_string(),
+                        "Skills",
+                        tokens.brand_secondary,
+                        tokens,
+                    ),
+                    kpi_chip(
+                        unique_mcps.len().to_string(),
+                        "MCP",
+                        tokens.text_secondary,
+                        tokens,
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
                 text(s.matrix_subtitle).size(12).color(tokens.text_muted),
             ]
-            .spacing(5),
+            .spacing(6),
             Space::with_width(Length::Fill),
             button(
                 row![
-                    ui_icon(UiIcon::Plus, 14.0, btn_fg),
-                    text(s.btn_install_skill.trim_start_matches("+ ")).size(12),
+                    ui_icon(UiIcon::Plus, 13.0, tokens.accent_fg),
+                    text(s.btn_install_skill.trim_start_matches("+ "))
+                        .size(12)
+                        .font(FONT_UI_BOLD),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
             )
-            .padding([8, 14])
+            .padding([9, 16])
             .style(primary_button_style(tokens))
             .on_press(Message::OpenInstallModal),
         ]
         .align_y(Alignment::Center),
     )
-    .padding([14, 18])
+    .padding([16, 20])
     .width(Length::Fill)
     .style(hero_panel_style(tokens));
 
     let seg_tabs = container(
         row![
-            button(text(s.tab_skills).size(12))
+            button(text(s.tab_skills).size(12).font(FONT_UI_BOLD))
                 .padding([6, 16])
                 .style(segmented_button_style(
                     tokens,
                     app.matrix_tab == MatrixTab::Skills
                 ))
                 .on_press(Message::SelectMatrixTab(MatrixTab::Skills)),
-            button(text(s.tab_mcp).size(12))
+            button(text(s.tab_mcp).size(12).font(FONT_UI_BOLD))
                 .padding([6, 16])
                 .style(segmented_button_style(
                     tokens,
@@ -78,7 +109,7 @@ pub fn view_matrix<'a>(
 
     let controls = row![
         seg_tabs,
-        Space::with_width(Length::Fixed(10.0)),
+        Space::with_width(Length::Fixed(8.0)),
         text_input(search_ph, &app.search_query)
             .on_input(Message::SearchChanged)
             .style(modern_input_style(tokens))
@@ -89,20 +120,30 @@ pub fn view_matrix<'a>(
     .spacing(8)
     .align_y(Alignment::Center);
 
+    let legend = row![
+        container(text(s.matrix_cell_on.trim_start_matches("● ")).size(10).color(tokens.success))
+            .padding([2, 8])
+            .style(pill_badge_style(tokens.success_soft, tokens.success)),
+        container(text(s.matrix_cell_off.trim_start_matches("○ ")).size(10).color(tokens.text_muted))
+            .padding([2, 8])
+            .style(pill_badge_style(tokens.bg_elevated, tokens.border_strong)),
+        container(text(s.matrix_cell_diff.trim_start_matches("◆ ")).size(10).color(tokens.warning))
+            .padding([2, 8])
+            .style(pill_badge_style(tokens.warning_soft, tokens.warning)),
+        text(s.matrix_legend).size(11).color(tokens.text_muted),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
     let body: Element<'a, Message> = match app.matrix_tab {
         MatrixTab::Skills => view_skills_matrix_grid(app, tokens, s),
         MatrixTab::Mcp => view_mcp_matrix_grid(app, tokens, s),
     };
 
-    column![
-        header_card,
-        controls,
-        text(s.matrix_legend).size(11).color(tokens.text_muted),
-        body,
-    ]
-    .spacing(12)
-    .height(Length::Fill)
-    .into()
+    column![header_card, controls, legend, body]
+        .spacing(12)
+        .height(Length::Fill)
+        .into()
 }
 
 fn view_skills_matrix_grid<'a>(
@@ -114,7 +155,7 @@ fn view_skills_matrix_grid<'a>(
         .snapshot
         .agents
         .iter()
-        .filter(|a| a.supports_skills() && (a.detected || app.settings.show_uninstalled_agents))
+        .filter(|a| a.detected && a.supports_skills())
         .collect();
 
     let query = app.search_query.trim().to_ascii_lowercase();
@@ -133,34 +174,42 @@ fn view_skills_matrix_grid<'a>(
     if grouped.is_empty() || agents.is_empty() {
         return container(
             column![
-                empty_hub_illustration(280.0),
-                text(s.matrix_empty).size(14).color(tokens.text_secondary),
+                empty_hub_illustration(300.0),
+                text(s.matrix_empty).size(13).color(tokens.text_secondary),
             ]
             .spacing(14)
             .align_x(Alignment::Center),
         )
-        .padding(32)
+        .padding(36)
         .width(Length::Fill)
         .center_x(Length::Fill)
         .style(surface_card_style(tokens, false))
         .into();
     }
 
-    let skill_col_w = 248.0;
-    let agent_col_w = 102.0;
+    let skill_col_w = 256.0;
+    let agent_col_w = 110.0;
 
     let mut header_row = row![
-        container(text(s.matrix_skill_col).size(12).color(tokens.text_muted))
-            .width(Length::Fixed(skill_col_w))
-            .padding([6, 12]),
+        container(
+            text(s.matrix_skill_col)
+                .size(11)
+                .font(FONT_UI_BOLD)
+                .color(tokens.text_muted)
+        )
+        .width(Length::Fixed(skill_col_w))
+        .padding([6, 12]),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
 
     for agent in &agents {
         let col_head = column![
-            agent_brand_badge(&agent.id, tokens, 30.0, !agent.detected),
-            text(&agent.name).size(11).color(tokens.text_secondary),
+            agent_brand_badge(&agent.id, tokens, 30.0, false),
+            text(&agent.name)
+                .size(11)
+                .font(FONT_UI_BOLD)
+                .color(tokens.text_secondary),
         ]
         .spacing(5)
         .align_x(Alignment::Center);
@@ -175,7 +224,7 @@ fn view_skills_matrix_grid<'a>(
 
     let mut rows_col = column![
         container(header_row)
-            .padding([6, 8])
+            .padding([8, 10])
             .style(hero_panel_style(tokens)),
     ]
     .spacing(7);
@@ -204,9 +253,11 @@ fn view_skills_matrix_grid<'a>(
         let mut name_col = column![
             text(&best_source.display_name)
                 .size(13)
+                .font(FONT_UI_BOLD)
                 .color(tokens.text_primary),
             text(&best_source.dir_name)
-                .size(11)
+                .size(10)
+                .font(FONT_MONO)
                 .color(tokens.text_muted),
         ]
         .spacing(2);
@@ -236,12 +287,12 @@ fn view_skills_matrix_grid<'a>(
                 Some(entry) if !entry.origin.is_read_only() => {
                     if has_diff && entry.content_hash != best_source.content_hash {
                         button(
-                            row![text(s.matrix_cell_diff).size(11)]
-                                .spacing(4)
-                                .align_y(Alignment::Center),
+                            container(text(s.matrix_cell_diff).size(11))
+                                .width(Length::Fill)
+                                .center_x(Length::Fill),
                         )
                         .width(Length::Fixed(agent_col_w))
-                        .padding([7, 8])
+                        .padding([8, 8])
                         .style(status_pill_button_style(tokens.warning, tokens.warning_soft))
                         .on_press(Message::MatrixQuickInstall {
                             source_path: best_source.path.clone(),
@@ -251,15 +302,19 @@ fn view_skills_matrix_grid<'a>(
                         .into()
                     } else if entry.enabled {
                         button(
-                            row![
-                                ui_icon(UiIcon::Check, 12.0, tokens.success),
-                                text(s.matrix_cell_on.trim_start_matches("● ")).size(11),
-                            ]
-                            .spacing(5)
-                            .align_y(Alignment::Center),
+                            container(
+                                row![
+                                    ui_icon(UiIcon::Check, 12.0, tokens.success),
+                                    text(s.matrix_cell_on.trim_start_matches("● ")).size(11),
+                                ]
+                                .spacing(5)
+                                .align_y(Alignment::Center),
+                            )
+                            .width(Length::Fill)
+                            .center_x(Length::Fill),
                         )
                         .width(Length::Fixed(agent_col_w))
-                        .padding([7, 8])
+                        .padding([8, 8])
                         .style(status_pill_button_style(tokens.success, tokens.success_soft))
                         .on_press(Message::ToggleSkill {
                             agent_id: entry.agent_id.clone(),
@@ -268,16 +323,20 @@ fn view_skills_matrix_grid<'a>(
                         })
                         .into()
                     } else {
-                        button(text(s.matrix_cell_off).size(11))
-                            .width(Length::Fixed(agent_col_w))
-                            .padding([7, 8])
-                            .style(subtle_button_style(tokens, false))
-                            .on_press(Message::ToggleSkill {
-                                agent_id: entry.agent_id.clone(),
-                                path: entry.path.clone(),
-                                target_enabled: true,
-                            })
-                            .into()
+                        button(
+                            container(text(s.matrix_cell_off).size(11))
+                                .width(Length::Fill)
+                                .center_x(Length::Fill),
+                        )
+                        .width(Length::Fixed(agent_col_w))
+                        .padding([8, 8])
+                        .style(subtle_button_style(tokens, false))
+                        .on_press(Message::ToggleSkill {
+                            agent_id: entry.agent_id.clone(),
+                            path: entry.path.clone(),
+                            target_enabled: true,
+                        })
+                        .into()
                     }
                 }
                 _ => button(
@@ -286,7 +345,7 @@ fn view_skills_matrix_grid<'a>(
                         .center_x(Length::Fill),
                 )
                 .width(Length::Fixed(agent_col_w))
-                .padding([7, 8])
+                .padding([8, 8])
                 .style(subtle_button_style(tokens, false))
                 .on_press(Message::MatrixQuickInstall {
                     source_path: best_source.path.clone(),
@@ -301,7 +360,7 @@ fn view_skills_matrix_grid<'a>(
 
         rows_col = rows_col.push(
             container(data_row)
-                .padding([6, 8])
+                .padding([7, 10])
                 .style(surface_card_style(tokens, false)),
         );
     }
@@ -326,7 +385,7 @@ fn view_mcp_matrix_grid<'a>(
         .snapshot
         .agents
         .iter()
-        .filter(|a| a.supports_mcp() && (a.detected || app.settings.show_uninstalled_agents))
+        .filter(|a| a.detected && a.supports_mcp())
         .collect();
 
     let query = app.search_query.trim().to_ascii_lowercase();
@@ -344,34 +403,42 @@ fn view_mcp_matrix_grid<'a>(
     if grouped.is_empty() || agents.is_empty() {
         return container(
             column![
-                empty_hub_illustration(280.0),
-                text(s.mcp_matrix_empty).size(14).color(tokens.text_secondary),
+                empty_hub_illustration(300.0),
+                text(s.mcp_matrix_empty).size(13).color(tokens.text_secondary),
             ]
             .spacing(14)
             .align_x(Alignment::Center),
         )
-        .padding(32)
+        .padding(36)
         .width(Length::Fill)
         .center_x(Length::Fill)
         .style(surface_card_style(tokens, false))
         .into();
     }
 
-    let name_col_w = 248.0;
-    let agent_col_w = 102.0;
+    let name_col_w = 256.0;
+    let agent_col_w = 110.0;
 
     let mut header_row = row![
-        container(text("MCP Server").size(12).color(tokens.text_muted))
-            .width(Length::Fixed(name_col_w))
-            .padding([6, 12]),
+        container(
+            text("MCP Server")
+                .size(11)
+                .font(FONT_UI_BOLD)
+                .color(tokens.text_muted)
+        )
+        .width(Length::Fixed(name_col_w))
+        .padding([6, 12]),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
 
     for agent in &agents {
         let col_head = column![
-            agent_brand_badge(&agent.id, tokens, 30.0, !agent.detected),
-            text(&agent.name).size(11).color(tokens.text_secondary),
+            agent_brand_badge(&agent.id, tokens, 30.0, false),
+            text(&agent.name)
+                .size(11)
+                .font(FONT_UI_BOLD)
+                .color(tokens.text_secondary),
         ]
         .spacing(5)
         .align_x(Alignment::Center);
@@ -385,7 +452,7 @@ fn view_mcp_matrix_grid<'a>(
 
     let mut rows_col = column![
         container(header_row)
-            .padding([6, 8])
+            .padding([8, 10])
             .style(hero_panel_style(tokens)),
     ]
     .spacing(7);
@@ -403,10 +470,18 @@ fn view_mcp_matrix_grid<'a>(
 
         let name_btn = button(
             column![
-                text(&best.name).size(13).color(tokens.text_primary),
-                container(text(best.transport.kind_label()).size(10).color(tokens.accent))
-                    .padding([1, 6])
-                    .style(pill_badge_style(tokens.accent_soft, tokens.accent_border)),
+                text(&best.name)
+                    .size(13)
+                    .font(FONT_UI_BOLD)
+                    .color(tokens.text_primary),
+                container(
+                    text(best.transport.kind_label())
+                        .size(10)
+                        .font(FONT_MONO)
+                        .color(tokens.accent)
+                )
+                .padding([1, 6])
+                .style(pill_badge_style(tokens.accent_soft, tokens.accent)),
             ]
             .spacing(4),
         )
@@ -420,15 +495,19 @@ fn view_mcp_matrix_grid<'a>(
         for agent in &agents {
             let cell: Element<'a, Message> = match by_agent.get(agent.id.as_str()) {
                 Some(entry) if entry.enabled => button(
-                    row![
-                        ui_icon(UiIcon::Check, 12.0, tokens.success),
-                        text(s.matrix_cell_on.trim_start_matches("● ")).size(11),
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center),
+                    container(
+                        row![
+                            ui_icon(UiIcon::Check, 12.0, tokens.success),
+                            text(s.matrix_cell_on.trim_start_matches("● ")).size(11),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .center_x(Length::Fill),
                 )
                 .width(Length::Fixed(agent_col_w))
-                .padding([7, 8])
+                .padding([8, 8])
                 .style(status_pill_button_style(tokens.success, tokens.success_soft))
                 .on_press(Message::ToggleMcp {
                     agent_id: entry.agent_id.clone(),
@@ -436,23 +515,27 @@ fn view_mcp_matrix_grid<'a>(
                     target_enabled: false,
                 })
                 .into(),
-                Some(entry) => button(text(s.matrix_cell_off).size(11))
-                    .width(Length::Fixed(agent_col_w))
-                    .padding([7, 8])
-                    .style(subtle_button_style(tokens, false))
-                    .on_press(Message::ToggleMcp {
-                        agent_id: entry.agent_id.clone(),
-                        server_name: entry.name.clone(),
-                        target_enabled: true,
-                    })
-                    .into(),
+                Some(entry) => button(
+                    container(text(s.matrix_cell_off).size(11))
+                        .width(Length::Fill)
+                        .center_x(Length::Fill),
+                )
+                .width(Length::Fixed(agent_col_w))
+                .padding([8, 8])
+                .style(subtle_button_style(tokens, false))
+                .on_press(Message::ToggleMcp {
+                    agent_id: entry.agent_id.clone(),
+                    server_name: entry.name.clone(),
+                    target_enabled: true,
+                })
+                .into(),
                 None => button(
                     container(ui_icon(UiIcon::Plus, 14.0, tokens.text_muted))
                         .width(Length::Fill)
                         .center_x(Length::Fill),
                 )
                 .width(Length::Fixed(agent_col_w))
-                .padding([7, 8])
+                .padding([8, 8])
                 .style(subtle_button_style(tokens, false))
                 .on_press(Message::MatrixQuickCopyMcp {
                     source: best.clone(),
@@ -465,7 +548,7 @@ fn view_mcp_matrix_grid<'a>(
 
         rows_col = rows_col.push(
             container(data_row)
-                .padding([6, 8])
+                .padding([7, 10])
                 .style(surface_card_style(tokens, false)),
         );
     }

@@ -5,16 +5,16 @@ use crate::app::{
 use crate::i18n::Strings;
 use crate::icons::{agent_brand_badge, empty_hub_illustration, ui_icon, UiIcon};
 use crate::theme::{
-    danger_button_style, drawer_style, modal_card_style, modern_input_style, nav_button_style,
-    pill_badge_style, primary_button_style, recessed_track_style, segmented_button_style,
-    status_pill_button_style, subtle_button_style, surface_card_style, thin_scrollable_style,
-    UiTokens,
+    checkbox_indicator, danger_button_style, divider, drawer_style, ghost_action_button_style,
+    list_well_style, modal_card_style, modern_editor_style, modern_input_style, nav_button_style,
+    pill_badge_style, primary_button_style, recessed_track_style, section_eyebrow,
+    segmented_button_style, selectable_row_style, status_pill_button_style, subtle_button_style,
+    surface_card_style, thin_scrollable_style, UiTokens, FONT_MONO, FONT_UI_BOLD,
 };
 use iced::widget::{
-    button, column, container, horizontal_rule, row, scrollable, text, text_editor, text_input,
-    Space,
+    button, column, container, row, scrollable, text, text_editor, text_input, Space,
 };
-use iced::{Alignment, Color, Element, Length};
+use iced::{Alignment, Element, Length};
 use skills_manager_core::mcp::mask_value_if_sensitive;
 use skills_manager_core::{AgentProfile, McpServerEntry, McpTransport, Scope};
 
@@ -30,22 +30,19 @@ pub fn view_agent_mcp_panel<'a>(
     } else {
         s.secrets_visible
     };
-    let btn_fg = if tokens.is_dark {
-        Color::from_rgb8(9, 14, 24)
-    } else {
-        Color::WHITE
-    };
 
     let mut toolbar = row![
         button(
             row![
-                ui_icon(UiIcon::Plus, 13.0, btn_fg),
-                text(s.btn_add_mcp.trim_start_matches("+ ")).size(12),
+                ui_icon(UiIcon::Plus, 13.0, tokens.accent_fg),
+                text(s.btn_add_mcp.trim_start_matches("+ "))
+                    .size(12)
+                    .font(FONT_UI_BOLD),
             ]
-            .spacing(5)
+            .spacing(6)
             .align_y(Alignment::Center),
         )
-        .padding([7, 13])
+        .padding([7, 14])
         .style(primary_button_style(tokens))
         .on_press(Message::OpenMcpAddModal(agent.id.clone())),
         button(
@@ -64,7 +61,7 @@ pub fn view_agent_mcp_panel<'a>(
             .spacing(5)
             .align_y(Alignment::Center),
         )
-        .padding([7, 11])
+        .padding([7, 12])
         .style(subtle_button_style(tokens, app.settings.mask_secrets))
         .on_press(Message::ToggleMaskSecrets),
         Space::with_width(Length::Fill),
@@ -82,7 +79,7 @@ pub fn view_agent_mcp_panel<'a>(
                 .spacing(5)
                 .align_y(Alignment::Center),
             )
-            .padding([7, 11])
+            .padding([7, 12])
             .style(subtle_button_style(tokens, false))
             .on_press(Message::OpenPath(cfg_path.clone())),
         );
@@ -106,13 +103,13 @@ pub fn view_agent_mcp_panel<'a>(
     let body: Element<'a, Message> = if servers.is_empty() {
         container(
             column![
-                empty_hub_illustration(260.0),
-                text(s.mcp_empty).size(14).color(tokens.text_secondary),
+                empty_hub_illustration(280.0),
+                text(s.mcp_empty).size(13).color(tokens.text_secondary),
             ]
             .spacing(14)
             .align_x(Alignment::Center),
         )
-        .padding(32)
+        .padding(36)
         .width(Length::Fill)
         .center_x(Length::Fill)
         .style(surface_card_style(tokens, false))
@@ -135,10 +132,18 @@ pub fn view_agent_mcp_panel<'a>(
             };
 
             let mut title_row = row![
-                text(&srv.name).size(14).color(tokens.text_primary),
-                container(text(srv.transport.kind_label()).size(10).color(tokens.accent))
-                    .padding([2, 7])
-                    .style(pill_badge_style(tokens.accent_soft, tokens.accent_border)),
+                text(&srv.name)
+                    .size(14)
+                    .font(FONT_UI_BOLD)
+                    .color(tokens.text_primary),
+                container(
+                    text(srv.transport.kind_label())
+                        .size(10)
+                        .font(FONT_MONO)
+                        .color(tokens.accent)
+                )
+                .padding([2, 7])
+                .style(pill_badge_style(tokens.accent_soft, tokens.accent)),
                 container(text(status_text).size(10).color(status_fg))
                     .padding([2, 7])
                     .style(pill_badge_style(status_bg, status_fg)),
@@ -158,6 +163,7 @@ pub fn view_agent_mcp_panel<'a>(
                         container(
                             text(format!("✓ {} tools · {}ms", res.tools.len(), res.latency_ms))
                                 .size(10)
+                                .font(FONT_MONO)
                                 .color(tokens.success),
                         )
                         .padding([2, 7])
@@ -193,7 +199,10 @@ pub fn view_agent_mcp_panel<'a>(
             let info_btn = button(
                 column![
                     title_row,
-                    text(subtitle).size(12).color(tokens.text_secondary),
+                    text(subtitle)
+                        .size(11)
+                        .font(FONT_MONO)
+                        .color(tokens.text_secondary),
                 ]
                 .spacing(5),
             )
@@ -267,7 +276,7 @@ pub fn view_agent_mcp_panel<'a>(
 
             let card = container(row![info_btn, actions].spacing(10).align_y(Alignment::Center))
                 .width(Length::Fill)
-                .padding([10, 14])
+                .padding([11, 15])
                 .style(surface_card_style(tokens, selected));
 
             list = list.push(card);
@@ -301,16 +310,13 @@ pub fn view_mcp_detail_drawer<'a>(
     let key = (srv.agent_id.clone(), srv.name.clone());
     let probing = app.probing_mcps.contains(&key);
     let probe_res = app.probe_results.get(&key);
-    let btn_fg = if tokens.is_dark {
-        Color::from_rgb8(9, 14, 24)
-    } else {
-        Color::WHITE
-    };
 
     let mut probe_btn = button(
         row![
-            ui_icon(UiIcon::Zap, 12.0, btn_fg),
-            text(if probing { s.btn_probing } else { s.btn_probe }).size(11),
+            ui_icon(UiIcon::Zap, 12.0, tokens.accent_fg),
+            text(if probing { s.btn_probing } else { s.btn_probe })
+                .size(11)
+                .font(FONT_UI_BOLD),
         ]
         .spacing(4)
         .align_y(Alignment::Center),
@@ -322,7 +328,10 @@ pub fn view_mcp_detail_drawer<'a>(
     }
 
     let header = row![
-        text(s.mcp_detail_title).size(15).color(tokens.text_primary),
+        text(s.mcp_detail_title)
+            .size(15)
+            .font(FONT_UI_BOLD)
+            .color(tokens.text_primary),
         Space::with_width(Length::Fill),
         probe_btn,
         button(ui_icon(UiIcon::Edit, 13.0, tokens.text_secondary))
@@ -331,7 +340,7 @@ pub fn view_mcp_detail_drawer<'a>(
             .on_press(Message::OpenMcpEditModal(srv.clone())),
         button(ui_icon(UiIcon::X, 13.0, tokens.text_muted))
             .padding([5, 7])
-            .style(subtle_button_style(tokens, false))
+            .style(ghost_action_button_style(tokens))
             .on_press(Message::CloseDetail),
     ]
     .spacing(6)
@@ -341,23 +350,33 @@ pub fn view_mcp_detail_drawer<'a>(
         column![
             row![
                 agent_brand_badge(&srv.agent_id, tokens, 30.0, false),
-                text(&srv.name).size(16).color(tokens.text_primary),
-                container(text(srv.transport.kind_label()).size(10).color(tokens.accent))
-                    .padding([2, 7])
-                    .style(pill_badge_style(tokens.accent_soft, tokens.accent_border)),
+                text(&srv.name)
+                    .size(16)
+                    .font(FONT_UI_BOLD)
+                    .color(tokens.text_primary),
+                container(
+                    text(srv.transport.kind_label())
+                        .size(10)
+                        .font(FONT_MONO)
+                        .color(tokens.accent)
+                )
+                .padding([2, 7])
+                .style(pill_badge_style(tokens.accent_soft, tokens.accent)),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
             text(srv.transport.summary())
-                .size(12)
+                .size(11)
+                .font(FONT_MONO)
                 .color(tokens.text_secondary),
             text(format!("Config: {}", srv.config_path.display()))
-                .size(11)
+                .size(10)
+                .font(FONT_MONO)
                 .color(tokens.text_muted),
         ]
         .spacing(6),
     )
-    .padding(12)
+    .padding(13)
     .width(Length::Fill)
     .style(surface_card_style(tokens, false));
 
@@ -376,10 +395,10 @@ pub fn view_mcp_detail_drawer<'a>(
 
     let mut kv_col = column![
         row![
-            text(s.mcp_env_headers).size(12).color(tokens.text_muted),
+            section_eyebrow(s.mcp_env_headers, tokens),
             Space::with_width(Length::Fill),
             button(text(secret_lbl).size(10))
-                .padding([3, 7])
+                .padding([3, 8])
                 .style(subtle_button_style(tokens, app.settings.mask_secrets))
                 .on_press(Message::ToggleMaskSecrets),
         ]
@@ -395,20 +414,18 @@ pub fn view_mcp_detail_drawer<'a>(
             kv_col = kv_col.push(
                 text(format!("{k} = {masked}"))
                     .size(11)
+                    .font(FONT_MONO)
                     .color(tokens.text_secondary),
             );
         }
     }
 
     let kv_box = container(kv_col)
-        .padding(12)
+        .padding(13)
         .width(Length::Fill)
         .style(surface_card_style(tokens, false));
 
-    let mut probe_col = column![
-        text(s.mcp_probe_section).size(12).color(tokens.text_muted),
-    ]
-    .spacing(7);
+    let mut probe_col = column![section_eyebrow(s.mcp_probe_section, tokens)].spacing(7);
 
     if probing {
         probe_col = probe_col.push(text(s.btn_probing).size(13).color(tokens.accent));
@@ -435,7 +452,12 @@ pub fn view_mcp_detail_drawer<'a>(
         } else {
             tokens.danger
         };
-        probe_col = probe_col.push(text(summary_line).size(12).color(summary_color));
+        probe_col = probe_col.push(
+            text(summary_line)
+                .size(12)
+                .font(FONT_MONO)
+                .color(summary_color),
+        );
 
         if let Some(err) = &res.error_message {
             probe_col = probe_col.push(text(err).size(11).color(tokens.danger));
@@ -445,10 +467,15 @@ pub fn view_mcp_detail_drawer<'a>(
             probe_col = probe_col.push(
                 text(format!("Tools ({})", res.tools.len()))
                     .size(12)
+                    .font(FONT_UI_BOLD)
                     .color(tokens.text_primary),
             );
             for tool in &res.tools {
-                let mut t_col = column![text(&tool.name).size(12).color(tokens.accent)].spacing(3);
+                let mut t_col = column![text(&tool.name)
+                    .size(12)
+                    .font(FONT_MONO)
+                    .color(tokens.accent)]
+                .spacing(3);
                 if !tool.description.is_empty() {
                     t_col = t_col.push(
                         text(&tool.description)
@@ -470,7 +497,7 @@ pub fn view_mcp_detail_drawer<'a>(
 
     let body = column![
         header,
-        horizontal_rule(1),
+        divider(tokens),
         meta_box,
         kv_box,
         scrollable(probe_col)
@@ -504,14 +531,22 @@ pub fn view_mcp_editor_modal<'a>(
 
     let mut card = column![
         row![
-            agent_brand_badge(&modal.agent_id, tokens, 32.0, false),
-            text(title).size(18).color(tokens.text_primary),
+            agent_brand_badge(&modal.agent_id, tokens, 34.0, false),
+            text(title)
+                .size(19)
+                .font(FONT_UI_BOLD)
+                .color(tokens.text_primary),
+            Space::with_width(Length::Fill),
+            button(ui_icon(UiIcon::X, 14.0, tokens.text_muted))
+                .padding([6, 8])
+                .style(ghost_action_button_style(tokens))
+                .on_press(Message::CloseModal),
         ]
         .spacing(10)
         .align_y(Alignment::Center),
     ]
     .spacing(11)
-    .max_width(650);
+    .max_width(660);
 
     if !modal.editing_existing {
         card = card.push(
@@ -539,27 +574,27 @@ pub fn view_mcp_editor_modal<'a>(
         );
     }
 
-    card = card.push(horizontal_rule(1));
+    card = card.push(divider(tokens));
 
     match modal.tab {
         McpEditorTab::Form => {
             let transport_seg = container(
                 row![
-                    button(text("stdio").size(12))
+                    button(text("stdio").size(12).font(FONT_MONO))
                         .padding([5, 16])
                         .style(segmented_button_style(
                             tokens,
                             modal.transport_kind == McpTransportKind::Stdio
                         ))
                         .on_press(Message::McpFormTransportChanged(McpTransportKind::Stdio)),
-                    button(text("http").size(12))
+                    button(text("http").size(12).font(FONT_MONO))
                         .padding([5, 16])
                         .style(segmented_button_style(
                             tokens,
                             modal.transport_kind == McpTransportKind::Http
                         ))
                         .on_press(Message::McpFormTransportChanged(McpTransportKind::Http)),
-                    button(text("sse").size(12))
+                    button(text("sse").size(12).font(FONT_MONO))
                         .padding([5, 16])
                         .style(segmented_button_style(
                             tokens,
@@ -573,65 +608,64 @@ pub fn view_mcp_editor_modal<'a>(
             .style(recessed_track_style(tokens));
 
             card = card
-                .push(text(s.mcp_field_name).size(12).color(tokens.text_secondary))
+                .push(section_eyebrow(s.mcp_field_name, tokens))
                 .push(
                     text_input("github", &modal.name)
                         .on_input(Message::McpFormNameChanged)
                         .style(modern_input_style(tokens))
+                        .font(FONT_MONO)
                         .padding([8, 12]),
                 )
-                .push(
-                    text(s.mcp_field_transport)
-                        .size(12)
-                        .color(tokens.text_secondary),
-                )
+                .push(section_eyebrow(s.mcp_field_transport, tokens))
                 .push(transport_seg);
 
             match modal.transport_kind {
                 McpTransportKind::Stdio => {
                     card = card
-                        .push(
-                            text(s.mcp_field_command)
-                                .size(12)
-                                .color(tokens.text_secondary),
-                        )
+                        .push(section_eyebrow(s.mcp_field_command, tokens))
                         .push(
                             text_input("npx", &modal.command)
                                 .on_input(Message::McpFormCommandChanged)
                                 .style(modern_input_style(tokens))
+                                .font(FONT_MONO)
                                 .padding([8, 12]),
                         )
-                        .push(text(s.mcp_field_args).size(12).color(tokens.text_secondary))
+                        .push(section_eyebrow(s.mcp_field_args, tokens))
                         .push(
                             text_input("-y @modelcontextprotocol/server-github", &modal.args)
                                 .on_input(Message::McpFormArgsChanged)
                                 .style(modern_input_style(tokens))
+                                .font(FONT_MONO)
                                 .padding([8, 12]),
                         )
-                        .push(text(s.mcp_field_cwd).size(12).color(tokens.text_secondary))
+                        .push(section_eyebrow(s.mcp_field_cwd, tokens))
                         .push(
                             text_input("(optional)", &modal.cwd)
                                 .on_input(Message::McpFormCwdChanged)
                                 .style(modern_input_style(tokens))
+                                .font(FONT_MONO)
                                 .padding([8, 12]),
                         );
                 }
                 McpTransportKind::Http | McpTransportKind::Sse => {
                     card = card
-                        .push(text(s.mcp_field_url).size(12).color(tokens.text_secondary))
+                        .push(section_eyebrow(s.mcp_field_url, tokens))
                         .push(
                             text_input("https://example.com/mcp", &modal.url)
                                 .on_input(Message::McpFormUrlChanged)
                                 .style(modern_input_style(tokens))
+                                .font(FONT_MONO)
                                 .padding([8, 12]),
                         );
                 }
             }
 
             card = card
-                .push(text(s.mcp_field_kv).size(12).color(tokens.text_secondary))
+                .push(section_eyebrow(s.mcp_field_kv, tokens))
                 .push(
                     text_editor(&modal.kv_editor)
+                        .font(FONT_MONO)
+                        .style(modern_editor_style(tokens))
                         .height(Length::Fixed(110.0))
                         .on_action(Message::McpFormKvAction),
                 );
@@ -647,6 +681,8 @@ pub fn view_mcp_editor_modal<'a>(
                 )
                 .push(
                     text_editor(&modal.snippet_editor)
+                        .font(FONT_MONO)
+                        .style(modern_editor_style(tokens))
                         .height(Length::Fixed(240.0))
                         .on_action(Message::McpSnippetAction),
                 );
@@ -658,14 +694,16 @@ pub fn view_mcp_editor_modal<'a>(
     }
 
     let submit_btn = match modal.tab {
-        McpEditorTab::Form => button(text(s.btn_save).size(13))
+        McpEditorTab::Form => button(text(s.btn_save).size(13).font(FONT_UI_BOLD))
             .padding([9, 18])
             .style(primary_button_style(tokens))
             .on_press(Message::SaveMcpForm),
-        McpEditorTab::PasteSnippet => button(text(s.mcp_btn_import_snippet).size(13))
-            .padding([9, 18])
-            .style(primary_button_style(tokens))
-            .on_press(Message::ImportMcpSnippet),
+        McpEditorTab::PasteSnippet => {
+            button(text(s.mcp_btn_import_snippet).size(13).font(FONT_UI_BOLD))
+                .padding([9, 18])
+                .style(primary_button_style(tokens))
+                .on_press(Message::ImportMcpSnippet)
+        }
     };
 
     card = card.push(
@@ -680,7 +718,7 @@ pub fn view_mcp_editor_modal<'a>(
         .spacing(10),
     );
 
-    container(container(card).padding(24).style(modal_card_style(tokens)))
+    container(container(card).padding(26).style(modal_card_style(tokens)))
         .width(Length::Fill)
         .height(Length::Fill)
         .center_x(Length::Fill)
@@ -688,7 +726,7 @@ pub fn view_mcp_editor_modal<'a>(
         .into()
 }
 
-/// 跨 Agent 一键复制并自动转译 MCP 弹窗（显示每个目标 Agent 的真实品牌图标与目标格式）
+/// 跨 Agent 一键复制并自动转译 MCP 弹窗（仅显示已安装 Agent + 一键全选/取消）
 pub fn view_copy_mcp_modal<'a>(
     app: &'a SkillsManagerApp,
     tokens: UiTokens,
@@ -712,7 +750,7 @@ pub fn view_copy_mcp_modal<'a>(
             .spacing(5)
             .align_y(Alignment::Center),
         )
-        .padding([6, 11])
+        .padding([6, 12])
         .style(subtle_button_style(
             tokens,
             modal.target_scope == Scope::Global
@@ -741,24 +779,28 @@ pub fn view_copy_mcp_modal<'a>(
                 .spacing(5)
                 .align_y(Alignment::Center),
             )
-            .padding([6, 11])
+            .padding([6, 12])
             .style(subtle_button_style(tokens, active))
             .on_press(Message::CopyMcpScopeChanged(sc)),
         );
     }
 
-    let targets = app
+    let eligible_targets: Vec<AgentProfile> = app
         .engine
-        .discover_agents(&modal.target_scope, &app.settings);
+        .discover_detected_agents(&modal.target_scope, &app.settings)
+        .into_iter()
+        .filter(|a| a.supports_mcp())
+        .filter(|a| !(modal.target_scope == app.active_scope && a.id == modal.source.agent_id))
+        .collect();
+
+    let total_targets = eligible_targets.len();
+    let selected_targets = eligible_targets
+        .iter()
+        .filter(|a| modal.selected_target_ids.contains(&a.id))
+        .count();
 
     let mut targets_col = column![].spacing(6);
-    for agent in targets
-        .into_iter()
-        .filter(|a| a.supports_mcp() && (a.detected || app.settings.show_uninstalled_agents))
-    {
-        if modal.target_scope == app.active_scope && agent.id == modal.source.agent_id {
-            continue;
-        }
+    for agent in eligible_targets {
         let checked = modal.selected_target_ids.contains(&agent.id);
         let cfg_hint = agent
             .mcp_config_path
@@ -766,46 +808,36 @@ pub fn view_copy_mcp_modal<'a>(
             .map(|p| p.display().to_string())
             .unwrap_or_default();
 
-        let check_box = container(if checked {
-            ui_icon(UiIcon::Check, 12.0, tokens.accent)
-        } else {
-            Space::with_width(Length::Fixed(12.0)).into()
-        })
-        .width(Length::Fixed(18.0))
-        .height(Length::Fixed(18.0))
-        .center_x(Length::Fixed(18.0))
-        .center_y(Length::Fixed(18.0))
-        .style(move |_| container::Style {
-            background: Some(iced::Background::Color(if checked {
-                tokens.accent_soft
-            } else {
-                tokens.bg_recessed
-            })),
-            border: iced::Border {
-                color: if checked {
-                    tokens.accent
-                } else {
-                    tokens.border_strong
-                },
-                width: 1.0,
-                radius: 5.0.into(),
-            },
-            ..Default::default()
-        });
+        let check_box = checkbox_indicator(
+            tokens,
+            checked,
+            ui_icon(UiIcon::Check, 11.0, tokens.accent_fg),
+        );
 
         let btn_inner = row![
             check_box,
-            agent_brand_badge(&agent.id, tokens, 30.0, !agent.detected),
+            agent_brand_badge(&agent.id, tokens, 30.0, false),
             column![
                 row![
-                    text(agent.name.clone()).size(13).color(tokens.text_primary),
-                    container(text(agent.mcp_format.label()).size(10).color(tokens.success))
-                        .padding([2, 7])
-                        .style(pill_badge_style(tokens.success_soft, tokens.success)),
+                    text(agent.name.clone())
+                        .size(13)
+                        .font(FONT_UI_BOLD)
+                        .color(tokens.text_primary),
+                    container(
+                        text(agent.mcp_format.label())
+                            .size(10)
+                            .font(FONT_MONO)
+                            .color(tokens.success)
+                    )
+                    .padding([2, 7])
+                    .style(pill_badge_style(tokens.success_soft, tokens.success)),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
-                text(cfg_hint).size(10).color(tokens.text_muted),
+                text(cfg_hint)
+                    .size(10)
+                    .font(FONT_MONO)
+                    .color(tokens.text_muted),
             ]
             .spacing(2),
         ]
@@ -815,10 +847,23 @@ pub fn view_copy_mcp_modal<'a>(
         targets_col = targets_col.push(
             button(btn_inner)
                 .width(Length::Fill)
-                .padding([8, 12])
-                .style(nav_button_style(tokens, checked))
+                .padding([9, 12])
+                .style(selectable_row_style(tokens, checked))
                 .on_press(Message::CopyMcpToggleTarget(agent.id)),
         );
+    }
+
+    let mut select_all_btn = button(text(s.btn_select_all).size(11))
+        .padding([3, 9])
+        .style(ghost_action_button_style(tokens));
+    if total_targets > 0 && selected_targets < total_targets {
+        select_all_btn = select_all_btn.on_press(Message::CopyMcpSelectAllTargets);
+    }
+    let mut clear_all_btn = button(text(s.btn_deselect_all).size(11))
+        .padding([3, 9])
+        .style(ghost_action_button_style(tokens));
+    if selected_targets > 0 {
+        clear_all_btn = clear_all_btn.on_press(Message::CopyMcpClearTargets);
     }
 
     let mut run_btn = button(
@@ -827,7 +872,8 @@ pub fn view_copy_mcp_modal<'a>(
             s.modal_copy_run,
             modal.selected_target_ids.len()
         ))
-        .size(13),
+        .size(13)
+        .font(FONT_UI_BOLD),
     )
     .padding([9, 18])
     .style(primary_button_style(tokens));
@@ -836,39 +882,85 @@ pub fn view_copy_mcp_modal<'a>(
     }
 
     let card = column![
-        text(s.mcp_copy_title).size(18).color(tokens.text_primary),
-        text(format!(
-            "{} ({}) — {}",
-            modal.source.name,
-            modal.source.transport.kind_label(),
-            modal.source.transport.summary()
-        ))
-        .size(12)
-        .color(tokens.accent),
-        horizontal_rule(1),
-        text(s.modal_copy_target_scope)
-            .size(12)
-            .color(tokens.text_secondary),
+        row![
+            column![
+                text(s.mcp_copy_title)
+                    .size(19)
+                    .font(FONT_UI_BOLD)
+                    .color(tokens.text_primary),
+                text(format!(
+                    "{} ({}) — {}",
+                    modal.source.name,
+                    modal.source.transport.kind_label(),
+                    modal.source.transport.summary()
+                ))
+                .size(11)
+                .font(FONT_MONO)
+                .color(tokens.accent),
+            ]
+            .spacing(4),
+            Space::with_width(Length::Fill),
+            button(ui_icon(UiIcon::X, 14.0, tokens.text_muted))
+                .padding([6, 8])
+                .style(ghost_action_button_style(tokens))
+                .on_press(Message::CloseModal),
+        ]
+        .align_y(Alignment::Center),
+        divider(tokens),
+        section_eyebrow(s.modal_copy_target_scope, tokens),
         scope_row,
-        text(s.modal_copy_select_targets)
-            .size(12)
-            .color(tokens.text_secondary),
-        scrollable(targets_col)
-            .style(thin_scrollable_style(tokens))
-            .height(Length::Fixed(270.0)),
+        row![
+            section_eyebrow(s.modal_copy_select_targets, tokens),
+            container(
+                text(format!("{} {selected_targets} / {total_targets}", s.selected_label))
+                    .size(10)
+                    .font(FONT_MONO)
+                    .color(if selected_targets > 0 {
+                        tokens.accent
+                    } else {
+                        tokens.text_muted
+                    }),
+            )
+            .padding([2, 8])
+            .style(pill_badge_style(
+                if selected_targets > 0 {
+                    tokens.accent_soft
+                } else {
+                    tokens.bg_recessed
+                },
+                if selected_targets > 0 {
+                    tokens.accent
+                } else {
+                    tokens.border_strong
+                },
+            )),
+            Space::with_width(Length::Fill),
+            select_all_btn,
+            clear_all_btn,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        container(
+            scrollable(targets_col)
+                .style(thin_scrollable_style(tokens))
+                .height(Length::Fixed(260.0)),
+        )
+        .padding(8)
+        .width(Length::Fill)
+        .style(list_well_style(tokens)),
         button(
             row![
-                if modal.overwrite {
-                    ui_icon(UiIcon::Check, 12.0, tokens.accent)
-                } else {
-                    Space::with_width(Length::Fixed(12.0)).into()
-                },
+                checkbox_indicator(
+                    tokens,
+                    modal.overwrite,
+                    ui_icon(UiIcon::Check, 11.0, tokens.accent_fg),
+                ),
                 text(s.mcp_copy_overwrite).size(12),
             ]
-            .spacing(6)
+            .spacing(8)
             .align_y(Alignment::Center),
         )
-        .padding([6, 10])
+        .padding([7, 11])
         .style(subtle_button_style(tokens, modal.overwrite))
         .on_press(Message::CopyMcpToggleOverwrite),
         row![
@@ -882,9 +974,9 @@ pub fn view_copy_mcp_modal<'a>(
         .spacing(10),
     ]
     .spacing(11)
-    .max_width(620);
+    .max_width(640);
 
-    container(container(card).padding(24).style(modal_card_style(tokens)))
+    container(container(card).padding(26).style(modal_card_style(tokens)))
         .width(Length::Fill)
         .height(Length::Fill)
         .center_x(Length::Fill)

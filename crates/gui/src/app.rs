@@ -1,18 +1,20 @@
 use crate::i18n::Strings;
 use crate::icons::{agent_brand_badge, app_logo_image, empty_hub_illustration, ui_icon, UiIcon};
 use crate::theme::{
-    badge_style, danger_button_style, drawer_style, hero_panel_style, modern_input_style,
-    nav_button_style, pill_badge_style, primary_button_style, recessed_track_style,
+    badge_style, checkbox_indicator, danger_button_style, divider, drawer_style,
+    ghost_action_button_style, hero_panel_style, kpi_chip, modern_input_style, nav_button_style,
+    pill_badge_style, primary_button_style, recessed_track_style, section_eyebrow,
     segmented_button_style, sidebar_style, status_pill_button_style, subtle_button_style,
-    surface_card_style, thin_scrollable_style, UiTokens,
+    surface_card_style, thin_scrollable_style, truncate_single_line, UiTokens, FONT_MONO,
+    FONT_UI_BOLD,
 };
 use crate::views::{backups, matrix, mcp, modals};
 use iced::futures::SinkExt;
 use iced::widget::{
-    button, column, container, horizontal_rule, markdown, row, scrollable, text, text_editor,
-    text_input, tooltip, Space,
+    button, column, container, markdown, row, scrollable, text, text_editor, text_input, tooltip,
+    Space,
 };
-use iced::{Alignment, Color, Element, Length, Subscription, Task, Theme};
+use iced::{Alignment, Background, Border, Element, Length, Subscription, Task, Theme};
 use skills_manager_core::{
     AppSettings, BackupEntry, ConflictResolution, CopyOutcome, CoreEngine, CustomAgentSpec,
     Language, McpFormat, McpProbeResult, McpServerEntry, McpToggleCapability, McpTransport, Scope,
@@ -202,7 +204,6 @@ pub enum Message {
     SelectMatrixTab(MatrixTab),
     SearchChanged(String),
     FilterChanged(SkillFilter),
-    ToggleShowUninstalled,
     ToggleLanguage,
     CycleTheme,
     SelectSkill(String, String, PathBuf),
@@ -217,11 +218,14 @@ pub enum Message {
         target_enabled: bool,
     },
     ToggleSkillBatchSelect(PathBuf),
+    SelectAllVisibleSkills,
     ClearSkillBatchSelect,
     OpenCopyModalForSkill(SkillEntry),
     OpenBatchCopyModal,
     CopyModalScopeChanged(Scope),
     CopyModalToggleTarget(String),
+    CopyModalSelectAllTargets,
+    CopyModalClearTargets,
     ExecuteCopyModal,
     MatrixQuickInstall {
         source_path: PathBuf,
@@ -244,7 +248,11 @@ pub enum Message {
     InstallFetchGit,
     InstallBundleReady(Result<Arc<StagedSkillBundle>, String>),
     InstallToggleCandidate(usize),
+    InstallSelectAllCandidates,
+    InstallClearCandidates,
     InstallToggleTargetAgent(String),
+    InstallSelectAllTargets,
+    InstallClearTargets,
     ExecuteInstallStaged,
     InstallTplDirChanged(String),
     InstallTplNameChanged(String),
@@ -296,6 +304,8 @@ pub enum Message {
     OpenCopyMcpModal(McpServerEntry),
     CopyMcpScopeChanged(Scope),
     CopyMcpToggleTarget(String),
+    CopyMcpSelectAllTargets,
+    CopyMcpClearTargets,
     CopyMcpToggleOverwrite,
     ExecuteCopyMcpModal,
     MatrixQuickCopyMcp {
@@ -460,6 +470,29 @@ impl SkillsManagerApp {
         self.preview_items = markdown::parse(&raw).collect();
     }
 
+    fn visible_skills_for_agent(&self, agent_id: &str) -> Vec<&SkillEntry> {
+        let query = self.search_query.trim().to_ascii_lowercase();
+        self.snapshot
+            .skills
+            .iter()
+            .filter(|sk| sk.agent_id == agent_id)
+            .filter(|sk| match self.skill_filter {
+                SkillFilter::All => true,
+                SkillFilter::Enabled => sk.enabled && !sk.origin.is_read_only(),
+                SkillFilter::Disabled => !sk.enabled,
+                SkillFilter::PluginOnly => sk.origin.is_read_only(),
+            })
+            .filter(|sk| {
+                if query.is_empty() {
+                    return true;
+                }
+                sk.display_name.to_ascii_lowercase().contains(&query)
+                    || sk.dir_name.to_ascii_lowercase().contains(&query)
+                    || sk.description.to_ascii_lowercase().contains(&query)
+            })
+            .collect()
+    }
+
     fn drain_copy_queue(&mut self, first_resolution: Option<ConflictResolution>) -> Task<Message> {
         let mut resolution = first_resolution;
 
@@ -554,6 +587,14 @@ impl SkillsManagerApp {
                 }
                 self.snapshot = snap;
                 self.backups = self.engine.list_backups().unwrap_or_default();
+                if let MainNav::Agent(aid) = &self.nav {
+                    if !self.snapshot.agents.iter().any(|a| &a.id == aid) {
+                        self.nav = MainNav::Matrix;
+                        self.selected_skill_key = None;
+                        self.selected_mcp_key = None;
+                        self.batch_selected_paths.clear();
+                    }
+                }
                 if let Some((aid, path)) = &self.selected_skill_key {
                     let exists = self
                         .snapshot
@@ -654,11 +695,6 @@ impl SkillsManagerApp {
                 self.skill_filter = f;
                 Task::none()
             }
-            Message::ToggleShowUninstalled => {
-                self.settings.show_uninstalled_agents = !self.settings.show_uninstalled_agents;
-                self.persist_settings();
-                self.trigger_rescan()
-            }
             Message::ToggleLanguage => {
                 self.settings.language = match self.settings.language {
                     Language::ZhCn => Language::EnUs,
@@ -735,6 +771,19 @@ impl SkillsManagerApp {
                 }
                 Task::none()
             }
+            Message::SelectAllVisibleSkills => {
+                if let MainNav::Agent(aid) = &self.nav {
+                    let paths: Vec<PathBuf> = self
+                        .visible_skills_for_agent(aid)
+                        .into_iter()
+                        .map(|sk| sk.path.clone())
+                        .collect();
+                    for p in paths {
+                        self.batch_selected_paths.insert(p);
+                    }
+                }
+                Task::none()
+            }
             Message::ClearSkillBatchSelect => {
                 self.batch_selected_paths.clear();
                 Task::none()
@@ -777,6 +826,31 @@ impl SkillsManagerApp {
                     if !m.selected_target_ids.remove(&agent_id) {
                         m.selected_target_ids.insert(agent_id);
                     }
+                }
+                Task::none()
+            }
+            Message::CopyModalSelectAllTargets => {
+                if let Some(ActiveModal::CopySkill(m)) = &mut self.active_modal {
+                    let targets = self
+                        .engine
+                        .discover_detected_agents(&m.target_scope, &self.settings);
+                    m.selected_target_ids = targets
+                        .into_iter()
+                        .filter(|a| a.supports_skills())
+                        .filter(|a| {
+                            !(m.sources.len() == 1
+                                && m.target_scope == self.active_scope
+                                && a.id == m.sources[0].agent_id
+                                && !m.sources[0].origin.is_read_only())
+                        })
+                        .map(|a| a.id)
+                        .collect();
+                }
+                Task::none()
+            }
+            Message::CopyModalClearTargets => {
+                if let Some(ActiveModal::CopySkill(m)) = &mut self.active_modal {
+                    m.selected_target_ids.clear();
                 }
                 Task::none()
             }
@@ -981,11 +1055,43 @@ impl SkillsManagerApp {
                 }
                 Task::none()
             }
+            Message::InstallSelectAllCandidates => {
+                if let Some(ActiveModal::InstallSkill(m)) = &mut self.active_modal {
+                    if let Some(bundle) = &m.staged_bundle {
+                        m.selected_candidate_indices = (0..bundle.candidates.len()).collect();
+                    }
+                }
+                Task::none()
+            }
+            Message::InstallClearCandidates => {
+                if let Some(ActiveModal::InstallSkill(m)) = &mut self.active_modal {
+                    m.selected_candidate_indices.clear();
+                }
+                Task::none()
+            }
             Message::InstallToggleTargetAgent(aid) => {
                 if let Some(ActiveModal::InstallSkill(m)) = &mut self.active_modal {
                     if !m.target_agent_ids.remove(&aid) {
                         m.target_agent_ids.insert(aid);
                     }
+                }
+                Task::none()
+            }
+            Message::InstallSelectAllTargets => {
+                if let Some(ActiveModal::InstallSkill(m)) = &mut self.active_modal {
+                    m.target_agent_ids = self
+                        .snapshot
+                        .agents
+                        .iter()
+                        .filter(|a| a.detected && a.supports_skills())
+                        .map(|a| a.id.clone())
+                        .collect();
+                }
+                Task::none()
+            }
+            Message::InstallClearTargets => {
+                if let Some(ActiveModal::InstallSkill(m)) = &mut self.active_modal {
+                    m.target_agent_ids.clear();
                 }
                 Task::none()
             }
@@ -1663,6 +1769,28 @@ impl SkillsManagerApp {
                 }
                 Task::none()
             }
+            Message::CopyMcpSelectAllTargets => {
+                if let Some(ActiveModal::CopyMcp(m)) = &mut self.active_modal {
+                    let targets = self
+                        .engine
+                        .discover_detected_agents(&m.target_scope, &self.settings);
+                    m.selected_target_ids = targets
+                        .into_iter()
+                        .filter(|a| a.supports_mcp())
+                        .filter(|a| {
+                            !(m.target_scope == self.active_scope && a.id == m.source.agent_id)
+                        })
+                        .map(|a| a.id)
+                        .collect();
+                }
+                Task::none()
+            }
+            Message::CopyMcpClearTargets => {
+                if let Some(ActiveModal::CopyMcp(m)) = &mut self.active_modal {
+                    m.selected_target_ids.clear();
+                }
+                Task::none()
+            }
             Message::CopyMcpToggleOverwrite => {
                 if let Some(ActiveModal::CopyMcp(m)) = &mut self.active_modal {
                     m.overwrite = !m.overwrite;
@@ -1849,11 +1977,15 @@ impl SkillsManagerApp {
         let total_mcp = self.snapshot.mcp_servers.len();
 
         let header = row![
-            app_logo_image(34.0),
+            app_logo_image(38.0),
             column![
-                text("Skills Manager").size(16).color(tokens.text_primary),
+                text("Skills Manager")
+                    .size(16)
+                    .font(FONT_UI_BOLD)
+                    .color(tokens.text_primary),
                 text(format!("{detected_count} Agents · {total_skills}S · {total_mcp}M"))
                     .size(10)
+                    .font(FONT_MONO)
                     .color(tokens.text_muted),
             ]
             .spacing(2),
@@ -1873,6 +2005,7 @@ impl SkillsManagerApp {
         .align_y(Alignment::Center);
 
         let mut scope_col = column![
+            section_eyebrow(s.section_scope, tokens),
             row![
                 button(
                     row![
@@ -1908,7 +2041,7 @@ impl SkillsManagerApp {
             ]
             .spacing(6),
         ]
-        .spacing(4);
+        .spacing(6);
 
         for proj in &self.settings.pinned_projects {
             let scope = Scope::Project(proj.clone());
@@ -1939,7 +2072,7 @@ impl SkillsManagerApp {
                     tooltip(
                         button(ui_icon(UiIcon::X, 11.0, tokens.text_muted))
                             .padding([5, 6])
-                            .style(subtle_button_style(tokens, false))
+                            .style(ghost_action_button_style(tokens))
                             .on_press(Message::RemovePinnedProject(proj.clone())),
                         container(text(s.remove_project).size(11).color(tokens.text_primary))
                             .padding([4, 8])
@@ -1963,7 +2096,13 @@ impl SkillsManagerApp {
                         tokens.text_muted
                     }
                 ),
-                text(s.nav_matrix).size(13),
+                text(s.nav_matrix)
+                    .size(13)
+                    .font(if self.nav == MainNav::Matrix {
+                        FONT_UI_BOLD
+                    } else {
+                        iced::Font::DEFAULT
+                    }),
             ]
             .spacing(9)
             .align_y(Alignment::Center),
@@ -1983,7 +2122,13 @@ impl SkillsManagerApp {
                     tokens.text_muted
                 }
             ),
-            text(s.nav_backups).size(13),
+            text(s.nav_backups)
+                .size(13)
+                .font(if self.nav == MainNav::Backups {
+                    FONT_UI_BOLD
+                } else {
+                    iced::Font::DEFAULT
+                }),
             Space::with_width(Length::Fill),
         ]
         .spacing(9)
@@ -1994,10 +2139,11 @@ impl SkillsManagerApp {
                 container(
                     text(self.backups.len().to_string())
                         .size(10)
+                        .font(FONT_MONO)
                         .color(tokens.text_secondary),
                 )
                 .padding([1, 6])
-                .style(pill_badge_style(tokens.bg_elevated, tokens.border)),
+                .style(pill_badge_style(tokens.bg_elevated, tokens.border_strong)),
             );
         }
 
@@ -2012,7 +2158,7 @@ impl SkillsManagerApp {
             .snapshot
             .agents
             .iter()
-            .filter(|a| a.detected || self.settings.show_uninstalled_agents)
+            .filter(|a| a.detected)
             .collect();
 
         if visible_agents.is_empty() && !self.loading {
@@ -2033,28 +2179,74 @@ impl SkillsManagerApp {
                     .count();
                 let active = matches!(&self.nav, MainNav::Agent(id) if id == &agent.id);
 
+                let active_bar = container(Space::with_width(Length::Fixed(3.0)))
+                    .width(Length::Fixed(3.0))
+                    .height(Length::Fixed(18.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(if active {
+                            tokens.accent
+                        } else {
+                            iced::Color::TRANSPARENT
+                        })),
+                        border: Border {
+                            radius: 999.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    });
+
                 let mut label_row = row![
-                    agent_brand_badge(&agent.id, tokens, 26.0, !agent.detected),
-                    text(&agent.name).size(13).color(if agent.detected {
-                        tokens.text_primary
-                    } else {
-                        tokens.text_muted
-                    }),
+                    active_bar,
+                    agent_brand_badge(&agent.id, tokens, 26.0, false),
+                    text(&agent.name)
+                        .size(13)
+                        .font(if active {
+                            FONT_UI_BOLD
+                        } else {
+                            iced::Font::DEFAULT
+                        })
+                        .color(if active {
+                            tokens.text_primary
+                        } else {
+                            tokens.text_secondary
+                        }),
                     Space::with_width(Length::Fill),
                 ]
-                .spacing(9)
+                .spacing(8)
                 .align_y(Alignment::Center);
 
                 if skill_count > 0 || mcp_count > 0 {
-                    let count_str = if mcp_count > 0 {
+                    let count_str = if mcp_count > 0 && skill_count > 0 {
                         format!("{skill_count} · {mcp_count}M")
+                    } else if mcp_count > 0 {
+                        format!("{mcp_count}M")
                     } else {
                         skill_count.to_string()
                     };
                     label_row = label_row.push(
-                        container(text(count_str).size(10).color(tokens.text_secondary))
-                            .padding([2, 6])
-                            .style(pill_badge_style(tokens.bg_elevated, tokens.border)),
+                        container(
+                            text(count_str)
+                                .size(10)
+                                .font(FONT_MONO)
+                                .color(if active {
+                                    tokens.accent
+                                } else {
+                                    tokens.text_muted
+                                }),
+                        )
+                        .padding([2, 7])
+                        .style(pill_badge_style(
+                            if active {
+                                tokens.accent_soft
+                            } else {
+                                tokens.bg_recessed
+                            },
+                            if active {
+                                tokens.accent
+                            } else {
+                                tokens.border_strong
+                            },
+                        )),
                     );
                 }
 
@@ -2068,12 +2260,6 @@ impl SkillsManagerApp {
             }
         }
 
-        let toggle_uninstalled_label = if self.settings.show_uninstalled_agents {
-            s.hide_uninstalled
-        } else {
-            s.show_uninstalled
-        };
-
         let theme_label = match self.settings.theme {
             ThemePreference::System => s.theme_system,
             ThemePreference::Dark => s.theme_dark,
@@ -2085,7 +2271,7 @@ impl SkillsManagerApp {
         };
 
         let footer = column![
-            horizontal_rule(1),
+            divider(tokens),
             button(
                 row![
                     ui_icon(UiIcon::Plus, 13.0, tokens.accent),
@@ -2099,7 +2285,7 @@ impl SkillsManagerApp {
             .style(subtle_button_style(tokens, false))
             .on_press(Message::OpenCustomAgentModal),
             row![
-                button(text(lang_label).size(11))
+                button(text(lang_label).size(11).font(FONT_MONO))
                     .padding([5, 9])
                     .style(subtle_button_style(tokens, false))
                     .on_press(Message::ToggleLanguage),
@@ -2122,21 +2308,24 @@ impl SkillsManagerApp {
 
         let body = column![
             header,
-            horizontal_rule(1),
+            divider(tokens),
             scope_col,
-            horizontal_rule(1),
+            divider(tokens),
+            section_eyebrow(s.section_workspace, tokens),
             matrix_btn,
             backups_btn,
+            divider(tokens),
             row![
-                text(s.nav_agents).size(11).color(tokens.text_muted),
+                section_eyebrow(s.nav_agents, tokens),
                 Space::with_width(Length::Fill),
-                button(text(toggle_uninstalled_label).size(10))
-                    .padding([3, 7])
-                    .style(subtle_button_style(
-                        tokens,
-                        self.settings.show_uninstalled_agents
-                    ))
-                    .on_press(Message::ToggleShowUninstalled),
+                container(
+                    text(detected_count.to_string())
+                        .size(10)
+                        .font(FONT_MONO)
+                        .color(tokens.text_muted),
+                )
+                .padding([1, 7])
+                .style(pill_badge_style(tokens.bg_recessed, tokens.border_strong)),
             ]
             .align_y(Alignment::Center),
             scrollable(agents_list)
@@ -2144,12 +2333,12 @@ impl SkillsManagerApp {
                 .height(Length::Fill),
             footer,
         ]
-        .spacing(10)
+        .spacing(9)
         .padding(14)
         .height(Length::Fill);
 
         container(body)
-            .width(Length::Fixed(276.0))
+            .width(Length::Fixed(278.0))
             .height(Length::Fill)
             .style(sidebar_style(tokens))
             .into()
@@ -2219,14 +2408,23 @@ impl SkillsManagerApp {
                         .iter()
                         .filter(|m| m.agent_id == agent.id)
                         .count();
-                    let btn_fg = if tokens.is_dark {
-                        Color::from_rgb8(9, 14, 24)
-                    } else {
-                        Color::WHITE
-                    };
-
                     let mut badges_row = row![
-                        text(&agent.name).size(21).color(tokens.text_primary),
+                        text(&agent.name)
+                            .size(21)
+                            .font(FONT_UI_BOLD)
+                            .color(tokens.text_primary),
+                        kpi_chip(
+                            agent_skills_cnt.to_string(),
+                            "Skills",
+                            tokens.accent,
+                            tokens,
+                        ),
+                        kpi_chip(
+                            agent_mcp_cnt.to_string(),
+                            "MCP",
+                            tokens.brand_secondary,
+                            tokens,
+                        ),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center);
@@ -2238,37 +2436,32 @@ impl SkillsManagerApp {
                                 .style(pill_badge_style(tokens.warning_soft, tokens.warning)),
                         );
                     }
-                    if !agent.detected {
-                        badges_row = badges_row.push(
-                            container(text(s.badge_uninstalled).size(10).color(tokens.text_muted))
-                                .padding([2, 7])
-                                .style(pill_badge_style(tokens.bg_elevated, tokens.border)),
-                        );
-                    }
 
                     let path_hint = agent
                         .primary_skills_dir
                         .as_ref()
-                        .map(|p| format!("Skills: {}", p.display()))
-                        .unwrap_or_else(|| "Skills: —".to_string());
+                        .map(|p| format!("Skills  {}", p.display()))
+                        .unwrap_or_else(|| "Skills  —".to_string());
                     let mcp_hint = agent
                         .mcp_config_path
                         .as_ref()
-                        .map(|p| format!("MCP ({}): {}", agent.mcp_format.label(), p.display()))
-                        .unwrap_or_else(|| "MCP: —".to_string());
+                        .map(|p| format!("MCP ({})  {}", agent.mcp_format.label(), p.display()))
+                        .unwrap_or_else(|| "MCP  —".to_string());
 
                     let mut header_actions = row![].spacing(8).align_y(Alignment::Center);
                     if agent.supports_skills() {
                         header_actions = header_actions.push(
                             button(
                                 row![
-                                    ui_icon(UiIcon::Plus, 13.0, btn_fg),
-                                    text(s.btn_install_skill.trim_start_matches("+ ")).size(12),
+                                    ui_icon(UiIcon::Plus, 13.0, tokens.accent_fg),
+                                    text(s.btn_install_skill.trim_start_matches("+ "))
+                                        .size(12)
+                                        .font(FONT_UI_BOLD),
                                 ]
-                                .spacing(5)
+                                .spacing(6)
                                 .align_y(Alignment::Center),
                             )
-                            .padding([7, 13])
+                            .padding([8, 15])
                             .style(primary_button_style(tokens))
                             .on_press(Message::OpenInstallModal),
                         );
@@ -2283,7 +2476,7 @@ impl SkillsManagerApp {
                                 .spacing(5)
                                 .align_y(Alignment::Center),
                             )
-                            .padding([7, 11])
+                            .padding([8, 12])
                             .style(subtle_button_style(tokens, false))
                             .on_press(Message::OpenPath(dir.clone())),
                         );
@@ -2291,7 +2484,7 @@ impl SkillsManagerApp {
                     if !agent.builtin {
                         header_actions = header_actions.push(
                             button(text(s.delete_custom_agent).size(12))
-                                .padding([7, 11])
+                                .padding([8, 12])
                                 .style(danger_button_style(tokens))
                                 .on_press(Message::DeleteCustomAgent(agent.id.clone())),
                         );
@@ -2299,21 +2492,22 @@ impl SkillsManagerApp {
 
                     let hero_card = container(
                         row![
-                            agent_brand_badge(&agent.id, tokens, 44.0, !agent.detected),
+                            agent_brand_badge(&agent.id, tokens, 46.0, false),
                             column![
                                 badges_row,
-                                text(format!("{path_hint}   |   {mcp_hint}"))
-                                    .size(11)
+                                text(format!("{path_hint}   ·   {mcp_hint}"))
+                                    .size(10)
+                                    .font(FONT_MONO)
                                     .color(tokens.text_muted),
                             ]
-                            .spacing(4)
+                            .spacing(5)
                             .width(Length::Fill),
                             header_actions,
                         ]
                         .spacing(14)
                         .align_y(Alignment::Center),
                     )
-                    .padding([14, 18])
+                    .padding([16, 20])
                     .width(Length::Fill)
                     .style(hero_panel_style(tokens));
 
@@ -2325,20 +2519,28 @@ impl SkillsManagerApp {
                     };
                     let seg_tabs = container(
                         row![
-                            button(text(format!("{} ({agent_skills_cnt})", s.tab_skills)).size(12))
-                                .padding([6, 15])
-                                .style(segmented_button_style(
-                                    tokens,
-                                    self.agent_tab == AgentTab::Skills
-                                ))
-                                .on_press(Message::SelectAgentTab(AgentTab::Skills)),
-                            button(text(format!("{} ({agent_mcp_cnt})", s.tab_mcp)).size(12))
-                                .padding([6, 15])
-                                .style(segmented_button_style(
-                                    tokens,
-                                    self.agent_tab == AgentTab::Mcp
-                                ))
-                                .on_press(Message::SelectAgentTab(AgentTab::Mcp)),
+                            button(
+                                text(format!("{} ({agent_skills_cnt})", s.tab_skills))
+                                    .size(12)
+                                    .font(FONT_UI_BOLD)
+                            )
+                            .padding([6, 15])
+                            .style(segmented_button_style(
+                                tokens,
+                                self.agent_tab == AgentTab::Skills
+                            ))
+                            .on_press(Message::SelectAgentTab(AgentTab::Skills)),
+                            button(
+                                text(format!("{} ({agent_mcp_cnt})", s.tab_mcp))
+                                    .size(12)
+                                    .font(FONT_UI_BOLD)
+                            )
+                            .padding([6, 15])
+                            .style(segmented_button_style(
+                                tokens,
+                                self.agent_tab == AgentTab::Mcp
+                            ))
+                            .on_press(Message::SelectAgentTab(AgentTab::Mcp)),
                         ]
                         .spacing(4),
                     )
@@ -2347,7 +2549,7 @@ impl SkillsManagerApp {
 
                     let tabs_row = row![
                         seg_tabs,
-                        Space::with_width(Length::Fixed(10.0)),
+                        Space::with_width(Length::Fixed(8.0)),
                         text_input(search_ph, &self.search_query)
                             .on_input(Message::SearchChanged)
                             .style(modern_input_style(tokens))
@@ -2362,6 +2564,13 @@ impl SkillsManagerApp {
 
                     match self.agent_tab {
                         AgentTab::Skills => {
+                            let visible_skills = self.visible_skills_for_agent(&agent.id);
+                            let visible_total = visible_skills.len();
+                            let selected_visible = visible_skills
+                                .iter()
+                                .filter(|sk| self.batch_selected_paths.contains(&sk.path))
+                                .count();
+
                             let filter_seg = container(
                                 row![
                                     button(text(s.filter_all).size(11))
@@ -2398,39 +2607,51 @@ impl SkillsManagerApp {
                             .padding(3)
                             .style(recessed_track_style(tokens));
 
+                            let mut select_all_btn = button(text(s.btn_select_all).size(11))
+                                .padding([5, 10])
+                                .style(ghost_action_button_style(tokens));
+                            if visible_total > 0 && selected_visible < visible_total {
+                                select_all_btn =
+                                    select_all_btn.on_press(Message::SelectAllVisibleSkills);
+                            }
+
+                            let mut clear_sel_btn = button(text(s.btn_deselect_all).size(11))
+                                .padding([5, 10])
+                                .style(ghost_action_button_style(tokens));
+                            if !self.batch_selected_paths.is_empty() {
+                                clear_sel_btn =
+                                    clear_sel_btn.on_press(Message::ClearSkillBatchSelect);
+                            }
+
                             let mut filter_row = row![
                                 filter_seg,
                                 Space::with_width(Length::Fill),
+                                select_all_btn,
+                                clear_sel_btn,
                             ]
-                            .spacing(8)
+                            .spacing(7)
                             .align_y(Alignment::Center);
 
                             if !self.batch_selected_paths.is_empty() {
-                                filter_row = filter_row
-                                    .push(
-                                        button(
-                                            row![
-                                                ui_icon(UiIcon::Copy, 12.0, btn_fg),
-                                                text(format!(
-                                                    "{} ({})",
-                                                    s.btn_batch_copy,
-                                                    self.batch_selected_paths.len()
-                                                ))
-                                                .size(12),
-                                            ]
-                                            .spacing(5)
-                                            .align_y(Alignment::Center),
-                                        )
-                                        .padding([6, 12])
-                                        .style(primary_button_style(tokens))
-                                        .on_press(Message::OpenBatchCopyModal),
+                                filter_row = filter_row.push(
+                                    button(
+                                        row![
+                                            ui_icon(UiIcon::Copy, 12.0, tokens.accent_fg),
+                                            text(format!(
+                                                "{} ({})",
+                                                s.btn_batch_copy,
+                                                self.batch_selected_paths.len()
+                                            ))
+                                            .size(12)
+                                            .font(FONT_UI_BOLD),
+                                        ]
+                                        .spacing(5)
+                                        .align_y(Alignment::Center),
                                     )
-                                    .push(
-                                        button(text(s.btn_clear_sel).size(12))
-                                            .padding([6, 10])
-                                            .style(subtle_button_style(tokens, false))
-                                            .on_press(Message::ClearSkillBatchSelect),
-                                    );
+                                    .padding([6, 13])
+                                    .style(primary_button_style(tokens))
+                                    .on_press(Message::OpenBatchCopyModal),
+                                );
                             }
 
                             root = root.push(filter_row);
@@ -2456,38 +2677,18 @@ impl SkillsManagerApp {
         s: Strings,
         agent_id: &str,
     ) -> Element<'a, Message> {
-        let query = self.search_query.trim().to_ascii_lowercase();
-        let filtered: Vec<&SkillEntry> = self
-            .snapshot
-            .skills
-            .iter()
-            .filter(|sk| sk.agent_id == agent_id)
-            .filter(|sk| match self.skill_filter {
-                SkillFilter::All => true,
-                SkillFilter::Enabled => sk.enabled && !sk.origin.is_read_only(),
-                SkillFilter::Disabled => !sk.enabled,
-                SkillFilter::PluginOnly => sk.origin.is_read_only(),
-            })
-            .filter(|sk| {
-                if query.is_empty() {
-                    return true;
-                }
-                sk.display_name.to_ascii_lowercase().contains(&query)
-                    || sk.dir_name.to_ascii_lowercase().contains(&query)
-                    || sk.description.to_ascii_lowercase().contains(&query)
-            })
-            .collect();
+        let filtered = self.visible_skills_for_agent(agent_id);
 
         if filtered.is_empty() {
             return container(
                 column![
-                    empty_hub_illustration(260.0),
-                    text(s.empty_skills).size(14).color(tokens.text_secondary),
+                    empty_hub_illustration(280.0),
+                    text(s.empty_skills).size(13).color(tokens.text_secondary),
                 ]
                 .spacing(14)
                 .align_x(Alignment::Center),
             )
-            .padding(32)
+            .padding(36)
             .width(Length::Fill)
             .center_x(Length::Fill)
             .style(surface_card_style(tokens, false))
@@ -2519,9 +2720,11 @@ impl SkillsManagerApp {
             let mut header_row = row![
                 text(&skill.display_name)
                     .size(14)
+                    .font(FONT_UI_BOLD)
                     .color(tokens.text_primary),
                 text(format!("({})", skill.dir_name))
                     .size(11)
+                    .font(FONT_MONO)
                     .color(tokens.text_muted),
                 container(text(status_text).size(10).color(status_fg))
                     .padding([2, 7])
@@ -2534,7 +2737,7 @@ impl SkillsManagerApp {
                 header_row = header_row.push(
                     container(text(s.badge_symlink).size(10).color(tokens.accent))
                         .padding([2, 7])
-                        .style(pill_badge_style(tokens.accent_soft, tokens.accent_border)),
+                        .style(pill_badge_style(tokens.accent_soft, tokens.accent)),
                 );
             }
             if has_diff && !skill.origin.is_read_only() {
@@ -2559,10 +2762,10 @@ impl SkillsManagerApp {
                 meta_parts.push(format!("plugin:{plugin_name}"));
             }
 
-            let desc = if skill.description.is_empty() {
-                "—"
+            let desc = if skill.description.trim().is_empty() {
+                "—".to_string()
             } else {
-                skill.description.as_str()
+                truncate_single_line(&skill.description, 118)
             };
 
             let info_btn = button(
@@ -2570,7 +2773,8 @@ impl SkillsManagerApp {
                     header_row,
                     text(desc).size(12).color(tokens.text_secondary),
                     text(meta_parts.join(" · "))
-                        .size(11)
+                        .size(10)
+                        .font(FONT_MONO)
                         .color(tokens.text_muted),
                 ]
                 .spacing(4),
@@ -2640,32 +2844,11 @@ impl SkillsManagerApp {
                 );
             }
 
-            let check_box = container(if batch_checked {
-                ui_icon(UiIcon::Check, 12.0, tokens.accent)
-            } else {
-                Space::with_width(Length::Fixed(12.0)).into()
-            })
-            .width(Length::Fixed(18.0))
-            .height(Length::Fixed(18.0))
-            .center_x(Length::Fixed(18.0))
-            .center_y(Length::Fixed(18.0))
-            .style(move |_| container::Style {
-                background: Some(iced::Background::Color(if batch_checked {
-                    tokens.accent_soft
-                } else {
-                    tokens.bg_recessed
-                })),
-                border: iced::Border {
-                    color: if batch_checked {
-                        tokens.accent
-                    } else {
-                        tokens.border_strong
-                    },
-                    width: 1.0,
-                    radius: 5.0.into(),
-                },
-                ..Default::default()
-            });
+            let check_box = checkbox_indicator(
+                tokens,
+                batch_checked,
+                ui_icon(UiIcon::Check, 11.0, tokens.accent_fg),
+            );
 
             let card_row = row![
                 button(check_box)
@@ -2680,8 +2863,8 @@ impl SkillsManagerApp {
 
             let card = container(card_row)
                 .width(Length::Fill)
-                .padding([10, 14])
-                .style(surface_card_style(tokens, selected));
+                .padding([11, 15])
+                .style(surface_card_style(tokens, selected || batch_checked));
 
             list = list.push(card);
         }
@@ -2717,7 +2900,10 @@ impl SkillsManagerApp {
         };
 
         let header = row![
-            text(s.detail_title).size(15).color(tokens.text_primary),
+            text(s.detail_title)
+                .size(15)
+                .font(FONT_UI_BOLD)
+                .color(tokens.text_primary),
             Space::with_width(Length::Fill),
             button(
                 row![
@@ -2736,7 +2922,7 @@ impl SkillsManagerApp {
                 .on_press(Message::OpenPath(skill.path.clone())),
             button(ui_icon(UiIcon::X, 13.0, tokens.text_muted))
                 .padding([5, 7])
-                .style(subtle_button_style(tokens, false))
+                .style(ghost_action_button_style(tokens))
                 .on_press(Message::CloseDetail),
         ]
         .spacing(6)
@@ -2748,29 +2934,34 @@ impl SkillsManagerApp {
                     agent_brand_badge(&skill.agent_id, tokens, 30.0, false),
                     text(&skill.display_name)
                         .size(16)
+                        .font(FONT_UI_BOLD)
                         .color(tokens.text_primary),
                 ]
                 .spacing(9)
                 .align_y(Alignment::Center),
                 text(format!("{}: {}", s.detail_path, skill.path.display()))
-                    .size(11)
+                    .size(10)
+                    .font(FONT_MONO)
                     .color(tokens.text_muted),
                 text(format!("{}: {hash_short}", s.detail_hash))
-                    .size(11)
+                    .size(10)
+                    .font(FONT_MONO)
                     .color(tokens.text_muted),
                 text(format!(
                     "{}: {} ({} B)",
                     s.detail_files, skill.file_count, skill.total_bytes
                 ))
-                .size(11)
+                .size(10)
+                .font(FONT_MONO)
                 .color(tokens.text_muted),
                 text(format!("{}: {origin_str}", s.detail_origin))
-                    .size(11)
+                    .size(10)
+                    .font(FONT_MONO)
                     .color(tokens.text_muted),
             ]
             .spacing(5),
         )
-        .padding(12)
+        .padding(13)
         .width(Length::Fill)
         .style(surface_card_style(tokens, false));
 
@@ -2783,10 +2974,10 @@ impl SkillsManagerApp {
 
         let body = column![
             header,
-            horizontal_rule(1),
+            divider(tokens),
             meta_box,
-            text(s.detail_preview).size(12).color(tokens.text_muted),
-            scrollable(container(md_view).padding([4, 4]))
+            section_eyebrow(s.detail_preview, tokens),
+            scrollable(container(md_view).padding([4, 6]))
                 .style(thin_scrollable_style(tokens))
                 .height(Length::Fill),
         ]
@@ -2796,7 +2987,7 @@ impl SkillsManagerApp {
 
         Some(
             container(body)
-                .width(Length::Fixed(436.0))
+                .width(Length::Fixed(440.0))
                 .height(Length::Fill)
                 .style(drawer_style(tokens))
                 .into(),

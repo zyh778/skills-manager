@@ -5,17 +5,110 @@ use crate::app::{
 use crate::i18n::Strings;
 use crate::icons::{agent_brand_badge, ui_icon, UiIcon};
 use crate::theme::{
-    danger_button_style, modal_card_style, modern_input_style, nav_button_style,
-    primary_button_style, recessed_track_style, segmented_button_style, subtle_button_style,
-    surface_card_style, thin_scrollable_style, UiTokens,
+    checkbox_indicator, danger_button_style, divider, ghost_action_button_style, list_well_style,
+    modal_card_style, modern_input_style, pill_badge_style, primary_button_style,
+    recessed_track_style, section_eyebrow, segmented_button_style, selectable_row_style,
+    subtle_button_style, surface_card_style, thin_scrollable_style, truncate_single_line,
+    UiTokens, FONT_MONO, FONT_UI_BOLD,
 };
 use iced::widget::{
-    button, column, container, horizontal_rule, row, scrollable, text, text_input, Space,
+    button, column, container, row, scrollable, text, text_input, Space,
 };
 use iced::{Alignment, Element, Length};
-use skills_manager_core::{ConflictResolution, McpFormat, Scope, SkillOrigin};
+use skills_manager_core::{AgentProfile, ConflictResolution, McpFormat, Scope, SkillOrigin};
 
-/// 一键复制到其他 Agent 弹窗（展示各目标 Agent 真实品牌图标与作用域）
+/// 弹窗统一顶栏（标题 + 可选副标题 + 右上角关闭按钮）
+fn modal_header<'a>(
+    tokens: UiTokens,
+    leading: Option<Element<'a, Message>>,
+    title: &'a str,
+    subtitle: Option<String>,
+) -> Element<'a, Message> {
+    let mut left = row![].spacing(10).align_y(Alignment::Center);
+    if let Some(icon) = leading {
+        left = left.push(icon);
+    }
+    let mut title_col = column![text(title)
+        .size(19)
+        .font(FONT_UI_BOLD)
+        .color(tokens.text_primary)]
+    .spacing(3);
+    if let Some(sub) = subtitle {
+        title_col = title_col.push(text(sub).size(12).color(tokens.accent));
+    }
+    left = left.push(title_col);
+
+    row![
+        left,
+        Space::with_width(Length::Fill),
+        button(ui_icon(UiIcon::X, 14.0, tokens.text_muted))
+            .padding([6, 8])
+            .style(ghost_action_button_style(tokens))
+            .on_press(Message::CloseModal),
+    ]
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// 统一的全选 / 取消全选操作栏
+fn selection_header_bar<'a>(
+    tokens: UiTokens,
+    s: Strings,
+    title: &'a str,
+    selected_count: usize,
+    total_count: usize,
+    on_select_all: Message,
+    on_clear_all: Message,
+) -> Element<'a, Message> {
+    let mut select_all_btn = button(text(s.btn_select_all).size(11))
+        .padding([3, 9])
+        .style(ghost_action_button_style(tokens));
+    if total_count > 0 && selected_count < total_count {
+        select_all_btn = select_all_btn.on_press(on_select_all);
+    }
+
+    let mut clear_all_btn = button(text(s.btn_deselect_all).size(11))
+        .padding([3, 9])
+        .style(ghost_action_button_style(tokens));
+    if selected_count > 0 {
+        clear_all_btn = clear_all_btn.on_press(on_clear_all);
+    }
+
+    row![
+        section_eyebrow(title, tokens),
+        container(
+            text(format!("{} {selected_count} / {total_count}", s.selected_label))
+                .size(10)
+                .font(FONT_MONO)
+                .color(if selected_count > 0 {
+                    tokens.accent
+                } else {
+                    tokens.text_muted
+                }),
+        )
+        .padding([2, 8])
+        .style(pill_badge_style(
+            if selected_count > 0 {
+                tokens.accent_soft
+            } else {
+                tokens.bg_recessed
+            },
+            if selected_count > 0 {
+                tokens.accent
+            } else {
+                tokens.border_strong
+            },
+        )),
+        Space::with_width(Length::Fill),
+        select_all_btn,
+        clear_all_btn,
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// 一键复制到其他 Agent 弹窗（仅展示本机已安装目标 Agent + 一键全选/取消）
 pub fn view_copy_modal<'a>(
     app: &'a SkillsManagerApp,
     tokens: UiTokens,
@@ -28,7 +121,7 @@ pub fn view_copy_modal<'a>(
             modal.sources[0].display_name, modal.sources[0].dir_name
         )
     } else {
-        format!("已选 {} 个 Skills", modal.sources.len())
+        format!("{} {} Skills", s.selected_label, modal.sources.len())
     };
 
     let mut scope_row = row![
@@ -48,7 +141,7 @@ pub fn view_copy_modal<'a>(
             .spacing(5)
             .align_y(Alignment::Center),
         )
-        .padding([6, 11])
+        .padding([6, 12])
         .style(subtle_button_style(
             tokens,
             modal.target_scope == Scope::Global
@@ -77,28 +170,33 @@ pub fn view_copy_modal<'a>(
                 .spacing(5)
                 .align_y(Alignment::Center),
             )
-            .padding([6, 11])
+            .padding([6, 12])
             .style(subtle_button_style(tokens, active))
             .on_press(Message::CopyModalScopeChanged(sc)),
         );
     }
 
-    let target_agents = app
+    let eligible_targets: Vec<AgentProfile> = app
         .engine
-        .discover_agents(&modal.target_scope, &app.settings);
+        .discover_detected_agents(&modal.target_scope, &app.settings)
+        .into_iter()
+        .filter(|a| a.supports_skills())
+        .filter(|a| {
+            !(modal.sources.len() == 1
+                && modal.target_scope == app.active_scope
+                && a.id == modal.sources[0].agent_id
+                && !modal.sources[0].origin.is_read_only())
+        })
+        .collect();
+
+    let total_targets = eligible_targets.len();
+    let selected_targets = eligible_targets
+        .iter()
+        .filter(|a| modal.selected_target_ids.contains(&a.id))
+        .count();
 
     let mut agents_grid = column![].spacing(6);
-    for agent in target_agents
-        .into_iter()
-        .filter(|a| a.supports_skills() && (a.detected || app.settings.show_uninstalled_agents))
-    {
-        if modal.sources.len() == 1
-            && modal.target_scope == app.active_scope
-            && agent.id == modal.sources[0].agent_id
-            && !modal.sources[0].origin.is_read_only()
-        {
-            continue;
-        }
+    for agent in eligible_targets {
         let checked = modal.selected_target_ids.contains(&agent.id);
         let path_preview = agent
             .primary_skills_dir
@@ -106,39 +204,24 @@ pub fn view_copy_modal<'a>(
             .map(|p| p.display().to_string())
             .unwrap_or_default();
 
-        let check_box = container(if checked {
-            ui_icon(UiIcon::Check, 12.0, tokens.accent)
-        } else {
-            Space::with_width(Length::Fixed(12.0)).into()
-        })
-        .width(Length::Fixed(18.0))
-        .height(Length::Fixed(18.0))
-        .center_x(Length::Fixed(18.0))
-        .center_y(Length::Fixed(18.0))
-        .style(move |_| container::Style {
-            background: Some(iced::Background::Color(if checked {
-                tokens.accent_soft
-            } else {
-                tokens.bg_recessed
-            })),
-            border: iced::Border {
-                color: if checked {
-                    tokens.accent
-                } else {
-                    tokens.border_strong
-                },
-                width: 1.0,
-                radius: 5.0.into(),
-            },
-            ..Default::default()
-        });
+        let check_box = checkbox_indicator(
+            tokens,
+            checked,
+            ui_icon(UiIcon::Check, 11.0, tokens.accent_fg),
+        );
 
         let btn_content = row![
             check_box,
-            agent_brand_badge(&agent.id, tokens, 30.0, !agent.detected),
+            agent_brand_badge(&agent.id, tokens, 30.0, false),
             column![
-                text(agent.name.clone()).size(13).color(tokens.text_primary),
-                text(path_preview).size(10).color(tokens.text_muted),
+                text(agent.name.clone())
+                    .size(13)
+                    .font(FONT_UI_BOLD)
+                    .color(tokens.text_primary),
+                text(path_preview)
+                    .size(10)
+                    .font(FONT_MONO)
+                    .color(tokens.text_muted),
             ]
             .spacing(2),
         ]
@@ -148,14 +231,14 @@ pub fn view_copy_modal<'a>(
         agents_grid = agents_grid.push(
             button(btn_content)
                 .width(Length::Fill)
-                .padding([8, 12])
-                .style(nav_button_style(tokens, checked))
+                .padding([9, 12])
+                .style(selectable_row_style(tokens, checked))
                 .on_press(Message::CopyModalToggleTarget(agent.id)),
         );
     }
 
     let run_label = format!("{} ({})", s.modal_copy_run, modal.selected_target_ids.len());
-    let mut run_btn = button(text(run_label).size(13))
+    let mut run_btn = button(text(run_label).size(13).font(FONT_UI_BOLD))
         .padding([9, 18])
         .style(primary_button_style(tokens));
     if !modal.selected_target_ids.is_empty() {
@@ -163,19 +246,27 @@ pub fn view_copy_modal<'a>(
     }
 
     let card = column![
-        text(s.modal_copy_title).size(18).color(tokens.text_primary),
-        text(source_summary).size(13).color(tokens.accent),
-        horizontal_rule(1),
-        text(s.modal_copy_target_scope)
-            .size(12)
-            .color(tokens.text_secondary),
+        modal_header(tokens, None, s.modal_copy_title, Some(source_summary)),
+        divider(tokens),
+        section_eyebrow(s.modal_copy_target_scope, tokens),
         scope_row,
-        text(s.modal_copy_select_targets)
-            .size(12)
-            .color(tokens.text_secondary),
-        scrollable(agents_grid)
-            .style(thin_scrollable_style(tokens))
-            .height(Length::Fixed(290.0)),
+        selection_header_bar(
+            tokens,
+            s,
+            s.modal_copy_select_targets,
+            selected_targets,
+            total_targets,
+            Message::CopyModalSelectAllTargets,
+            Message::CopyModalClearTargets,
+        ),
+        container(
+            scrollable(agents_grid)
+                .style(thin_scrollable_style(tokens))
+                .height(Length::Fixed(270.0)),
+        )
+        .padding(8)
+        .width(Length::Fill)
+        .style(list_well_style(tokens)),
         row![
             Space::with_width(Length::Fill),
             button(text(s.btn_cancel).size(13))
@@ -186,8 +277,8 @@ pub fn view_copy_modal<'a>(
         ]
         .spacing(10),
     ]
-    .spacing(11)
-    .max_width(600);
+    .spacing(12)
+    .max_width(640);
 
     center_modal(tokens, card.into())
 }
@@ -210,6 +301,7 @@ pub fn view_conflict_modal<'a>(
         column![
             text(format!("Skill: {}", conflict.dir_name))
                 .size(14)
+                .font(FONT_UI_BOLD)
                 .color(tokens.text_primary),
             text(format!(
                 "目标 Agent: {} ({})",
@@ -219,50 +311,53 @@ pub fn view_conflict_modal<'a>(
             .color(tokens.text_secondary),
             text(format!("目标路径: {}", conflict.target_path.display()))
                 .size(11)
+                .font(FONT_MONO)
                 .color(tokens.text_muted),
-            text(format!(
-                "源 SHA-256: {src_short}   ≠   目标 SHA-256: {dst_short}"
-            ))
-            .size(11)
-            .color(tokens.warning),
+            text(format!("SRC {src_short}   ≠   DST {dst_short}"))
+                .size(11)
+                .font(FONT_MONO)
+                .color(tokens.warning),
         ]
-        .spacing(5),
+        .spacing(6),
     )
     .padding(14)
     .width(Length::Fill)
-    .style(surface_card_style(tokens, false));
+    .style(list_well_style(tokens));
 
     let card = column![
-        text(s.modal_conflict_title).size(18).color(tokens.warning),
+        text(s.modal_conflict_title)
+            .size(18)
+            .font(FONT_UI_BOLD)
+            .color(tokens.warning),
         text(s.modal_conflict_desc)
             .size(13)
             .color(tokens.text_secondary),
         info_card,
         row![
-            button(text(s.btn_overwrite_backup).size(12))
-                .padding([9, 13])
+            button(text(s.btn_overwrite_backup).size(12).font(FONT_UI_BOLD))
+                .padding([9, 14])
                 .style(primary_button_style(tokens))
                 .on_press(Message::ResolveConflict(
                     ConflictResolution::OverwriteWithBackup
                 )),
             button(text(s.btn_rename_keep).size(12))
-                .padding([9, 13])
+                .padding([9, 14])
                 .style(subtle_button_style(tokens, false))
                 .on_press(Message::ResolveConflict(ConflictResolution::Rename)),
             button(text(s.btn_skip).size(12))
-                .padding([9, 13])
+                .padding([9, 14])
                 .style(subtle_button_style(tokens, false))
                 .on_press(Message::ResolveConflict(ConflictResolution::Skip)),
             Space::with_width(Length::Fill),
             button(text(s.btn_cancel).size(12))
-                .padding([9, 13])
+                .padding([9, 14])
                 .style(danger_button_style(tokens))
                 .on_press(Message::CancelCopyQueue),
         ]
         .spacing(8),
     ]
-    .spacing(13)
-    .max_width(620);
+    .spacing(14)
+    .max_width(640);
 
     center_modal(tokens, card.into())
 }
@@ -297,7 +392,7 @@ pub fn view_delete_modal<'a>(
                 .on_press(Message::ConfirmDeleteSkill { permanent: true }),
         );
         actions = actions.push(
-            button(text(s.btn_move_trash).size(13))
+            button(text(s.btn_move_trash).size(13).font(FONT_UI_BOLD))
                 .padding([8, 15])
                 .style(primary_button_style(tokens))
                 .on_press(Message::ConfirmDeleteSkill { permanent: false }),
@@ -305,34 +400,52 @@ pub fn view_delete_modal<'a>(
     }
 
     let card = column![
-        text(s.modal_delete_title).size(18).color(tokens.danger),
-        horizontal_rule(1),
         row![
-            agent_brand_badge(&modal.skill.agent_id, tokens, 34.0, false),
-            column![
-                text(format!(
-                    "{} ({})",
-                    modal.skill.display_name, modal.skill.dir_name
-                ))
-                .size(14)
-                .color(tokens.text_primary),
-                text(modal.skill.path.display().to_string())
-                    .size(11)
-                    .color(tokens.text_muted),
-            ]
-            .spacing(3),
+            text(s.modal_delete_title)
+                .size(18)
+                .font(FONT_UI_BOLD)
+                .color(tokens.danger),
+            Space::with_width(Length::Fill),
+            button(ui_icon(UiIcon::X, 14.0, tokens.text_muted))
+                .padding([6, 8])
+                .style(ghost_action_button_style(tokens))
+                .on_press(Message::CloseModal),
         ]
-        .spacing(10)
         .align_y(Alignment::Center),
+        divider(tokens),
+        container(
+            row![
+                agent_brand_badge(&modal.skill.agent_id, tokens, 36.0, false),
+                column![
+                    text(format!(
+                        "{} ({})",
+                        modal.skill.display_name, modal.skill.dir_name
+                    ))
+                    .size(14)
+                    .font(FONT_UI_BOLD)
+                    .color(tokens.text_primary),
+                    text(modal.skill.path.display().to_string())
+                        .size(11)
+                        .font(FONT_MONO)
+                        .color(tokens.text_muted),
+                ]
+                .spacing(3),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        )
+        .padding(14)
+        .width(Length::Fill)
+        .style(list_well_style(tokens)),
         actions,
     ]
-    .spacing(13)
-    .max_width(560);
+    .spacing(14)
+    .max_width(580);
 
     center_modal(tokens, card.into())
 }
 
-/// 安装或新建 Skill 弹窗（本地目录/ZIP、Git URL、新建模板）
+/// 安装或新建 Skill 弹窗（本地目录/ZIP、Git URL、新建模板 + 候选项与目标 Agent 一键全选/取消）
 pub fn view_install_modal<'a>(
     app: &'a SkillsManagerApp,
     tokens: UiTokens,
@@ -342,18 +455,18 @@ pub fn view_install_modal<'a>(
     let tabs = container(
         row![
             button(text(s.install_tab_local).size(12))
-                .padding([6, 14])
+                .padding([6, 15])
                 .style(segmented_button_style(
                     tokens,
                     modal.tab == InstallTab::Local
                 ))
                 .on_press(Message::InstallTabChanged(InstallTab::Local)),
             button(text(s.install_tab_git).size(12))
-                .padding([6, 14])
+                .padding([6, 15])
                 .style(segmented_button_style(tokens, modal.tab == InstallTab::Git))
                 .on_press(Message::InstallTabChanged(InstallTab::Git)),
             button(text(s.install_tab_template).size(12))
-                .padding([6, 14])
+                .padding([6, 15])
                 .style(segmented_button_style(
                     tokens,
                     modal.tab == InstallTab::Template
@@ -365,49 +478,78 @@ pub fn view_install_modal<'a>(
     .padding(3)
     .style(recessed_track_style(tokens));
 
-    let mut target_row = row![].spacing(6);
-    for agent in app
+    // 仅展示本机已安装的 Skill-capable Agent，并采用整齐多行网格排布（彻底消除遮挡胶囊的横向滚动条）
+    let skill_agents: Vec<&AgentProfile> = app
         .snapshot
         .agents
         .iter()
-        .filter(|a| a.supports_skills() && (a.detected || app.settings.show_uninstalled_agents))
-    {
-        let active = modal.target_agent_ids.contains(&agent.id);
-        target_row = target_row.push(
-            button(
-                row![
-                    agent_brand_badge(&agent.id, tokens, 20.0, !active && !agent.detected),
-                    text(&agent.name).size(11),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .padding([5, 10])
-            .style(subtle_button_style(tokens, active))
-            .on_press(Message::InstallToggleTargetAgent(agent.id.clone())),
-        );
+        .filter(|a| a.detected && a.supports_skills())
+        .collect();
+    let total_targets = skill_agents.len();
+    let selected_targets = skill_agents
+        .iter()
+        .filter(|a| modal.target_agent_ids.contains(&a.id))
+        .count();
+
+    let mut targets_grid = column![].spacing(7);
+    for chunk in skill_agents.chunks(4) {
+        let mut r = row![].spacing(8);
+        for agent in chunk {
+            let active = modal.target_agent_ids.contains(&agent.id);
+            let indicator = checkbox_indicator(
+                tokens,
+                active,
+                ui_icon(UiIcon::Check, 10.0, tokens.accent_fg),
+            );
+            r = r.push(
+                button(
+                    row![
+                        indicator,
+                        agent_brand_badge(&agent.id, tokens, 22.0, false),
+                        text(&agent.name)
+                            .size(12)
+                            .color(if active {
+                                tokens.text_primary
+                            } else {
+                                tokens.text_secondary
+                            }),
+                    ]
+                    .spacing(7)
+                    .align_y(Alignment::Center),
+                )
+                .padding([7, 11])
+                .style(selectable_row_style(tokens, active))
+                .on_press(Message::InstallToggleTargetAgent(agent.id.clone())),
+            );
+        }
+        targets_grid = targets_grid.push(r);
     }
 
     let mut content = column![
-        text(s.modal_install_title)
-            .size(18)
-            .color(tokens.text_primary),
+        modal_header(tokens, None, s.modal_install_title, None),
         tabs,
-        horizontal_rule(1),
+        divider(tokens),
     ]
-    .spacing(11)
-    .max_width(700);
+    .spacing(12)
+    .max_width(780);
 
     match modal.tab {
         InstallTab::Local => {
             content = content.push(
                 row![
-                    button(text(s.btn_pick_dir).size(12))
-                        .padding([8, 14])
-                        .style(primary_button_style(tokens))
-                        .on_press(Message::InstallPickLocalDir),
+                    button(
+                        row![
+                            ui_icon(UiIcon::Folder, 13.0, tokens.accent_fg),
+                            text(s.btn_pick_dir).size(12).font(FONT_UI_BOLD),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([8, 15])
+                    .style(primary_button_style(tokens))
+                    .on_press(Message::InstallPickLocalDir),
                     button(text(s.btn_pick_zip).size(12))
-                        .padding([8, 14])
+                        .padding([8, 15])
                         .style(subtle_button_style(tokens, false))
                         .on_press(Message::InstallPickLocalZip),
                 ]
@@ -422,9 +564,10 @@ pub fn view_install_modal<'a>(
                 } else {
                     s.btn_fetch_git
                 })
-                .size(12),
+                .size(12)
+                .font(FONT_UI_BOLD),
             )
-            .padding([8, 15])
+            .padding([9, 16])
             .style(primary_button_style(tokens));
             if !modal.fetching && !modal.git_url.trim().is_empty() {
                 fetch_btn = fetch_btn.on_press(Message::InstallFetchGit);
@@ -434,40 +577,35 @@ pub fn view_install_modal<'a>(
                     text_input(s.git_url_placeholder, &modal.git_url)
                         .on_input(Message::InstallGitUrlChanged)
                         .style(modern_input_style(tokens))
-                        .padding([8, 12])
-                        .size(13)
+                        .font(FONT_MONO)
+                        .padding([9, 12])
+                        .size(12)
                         .width(Length::Fill),
                     fetch_btn,
                 ]
-                .spacing(8),
+                .spacing(8)
+                .align_y(Alignment::Center),
             );
             content = push_bundle_selector(content, tokens, s, modal);
         }
         InstallTab::Template => {
             content = content
-                .push(text(s.field_dir_name).size(12).color(tokens.text_secondary))
+                .push(section_eyebrow(s.field_dir_name, tokens))
                 .push(
                     text_input("my-new-skill", &modal.tpl_dir_name)
                         .on_input(Message::InstallTplDirChanged)
                         .style(modern_input_style(tokens))
+                        .font(FONT_MONO)
                         .padding([8, 12]),
                 )
-                .push(
-                    text(s.field_display_name)
-                        .size(12)
-                        .color(tokens.text_secondary),
-                )
+                .push(section_eyebrow(s.field_display_name, tokens))
                 .push(
                     text_input("My New Skill", &modal.tpl_display_name)
                         .on_input(Message::InstallTplNameChanged)
                         .style(modern_input_style(tokens))
                         .padding([8, 12]),
                 )
-                .push(
-                    text(s.field_description)
-                        .size(12)
-                        .color(tokens.text_secondary),
-                )
+                .push(section_eyebrow(s.field_description, tokens))
                 .push(
                     text_input(
                         "Describe when the agent should use this skill...",
@@ -481,28 +619,35 @@ pub fn view_install_modal<'a>(
     }
 
     content = content
+        .push(selection_header_bar(
+            tokens,
+            s,
+            s.select_target_agents,
+            selected_targets,
+            total_targets,
+            Message::InstallSelectAllTargets,
+            Message::InstallClearTargets,
+        ))
         .push(
-            text(s.select_target_agents)
-                .size(12)
-                .color(tokens.text_secondary),
-        )
-        .push(
-            scrollable(target_row)
-                .style(thin_scrollable_style(tokens))
-                .direction(scrollable::Direction::Horizontal(
-                    scrollable::Scrollbar::default(),
-                ))
-                .width(Length::Fill),
+            container(targets_grid)
+                .padding(10)
+                .width(Length::Fill)
+                .style(list_well_style(tokens)),
         );
 
     if let Some(err) = &modal.error {
-        content = content.push(text(err).size(12).color(tokens.danger));
+        content = content.push(
+            container(text(err).size(12).color(tokens.danger))
+                .padding([8, 12])
+                .width(Length::Fill)
+                .style(surface_card_style(tokens, false)),
+        );
     }
 
     let action_btn = match modal.tab {
         InstallTab::Template => {
-            let mut b = button(text(s.btn_create_template).size(13))
-                .padding([9, 16])
+            let mut b = button(text(s.btn_create_template).size(13).font(FONT_UI_BOLD))
+                .padding([9, 18])
                 .style(primary_button_style(tokens));
             if !modal.tpl_dir_name.trim().is_empty() && !modal.target_agent_ids.is_empty() {
                 b = b.on_press(Message::ExecuteCreateTemplate);
@@ -520,9 +665,10 @@ pub fn view_install_modal<'a>(
                     modal.selected_candidate_indices.len(),
                     modal.target_agent_ids.len()
                 ))
-                .size(13),
+                .size(13)
+                .font(FONT_UI_BOLD),
             )
-            .padding([9, 16])
+            .padding([9, 18])
             .style(primary_button_style(tokens));
             if ready {
                 b = b.on_press(Message::ExecuteInstallStaged);
@@ -553,55 +699,81 @@ fn push_bundle_selector<'a>(
     modal: &'a InstallModalState,
 ) -> iced::widget::Column<'a, Message> {
     if let Some(bundle) = &modal.staged_bundle {
-        col = col.push(
-            text(format!(
-                "{}（{}，共 {} 项）",
-                s.select_candidates,
-                bundle.source_label,
-                bundle.candidates.len()
-            ))
-            .size(12)
-            .color(tokens.accent),
-        );
+        let total = bundle.candidates.len();
+        let selected = modal.selected_candidate_indices.len();
+
+        col = col.push(selection_header_bar(
+            tokens,
+            s,
+            s.select_candidates,
+            selected,
+            total,
+            Message::InstallSelectAllCandidates,
+            Message::InstallClearCandidates,
+        ));
+
         let mut list = column![].spacing(6);
         for (idx, cand) in bundle.candidates.iter().enumerate() {
             let checked = modal.selected_candidate_indices.contains(&idx);
+            let check_box = checkbox_indicator(
+                tokens,
+                checked,
+                ui_icon(UiIcon::Check, 11.0, tokens.accent_fg),
+            );
+
+            let meta_line = if cand.rel_path == "." || cand.rel_path == cand.dir_name {
+                format!("{} · {} files", cand.dir_name, cand.file_count)
+            } else {
+                format!("{} · {} files", cand.rel_path, cand.file_count)
+            };
+
+            let desc_text = if cand.description.trim().is_empty() {
+                "—".to_string()
+            } else {
+                truncate_single_line(&cand.description, 108)
+            };
+
             let item = button(
                 row![
-                    if checked {
-                        ui_icon(UiIcon::Check, 13.0, tokens.accent)
-                    } else {
-                        Space::with_width(Length::Fixed(13.0)).into()
-                    },
+                    check_box,
                     column![
                         row![
                             text(&cand.display_name)
                                 .size(13)
+                                .font(FONT_UI_BOLD)
                                 .color(tokens.text_primary),
-                            text(format!("({}) · {} files", cand.dir_name, cand.file_count))
-                                .size(11)
+                            Space::with_width(Length::Fill),
+                            text(meta_line)
+                                .size(10)
+                                .font(FONT_MONO)
                                 .color(tokens.text_muted),
                         ]
-                        .spacing(8),
-                        text(&cand.description)
-                            .size(11)
-                            .color(tokens.text_secondary),
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                        text(desc_text).size(11).color(tokens.text_secondary),
                     ]
-                    .spacing(2),
+                    .spacing(3)
+                    .width(Length::Fill),
                 ]
-                .spacing(9)
+                .spacing(10)
                 .align_y(Alignment::Center),
             )
             .width(Length::Fill)
-            .padding([7, 11])
-            .style(nav_button_style(tokens, checked))
+            .padding([9, 12])
+            .style(selectable_row_style(tokens, checked))
             .on_press(Message::InstallToggleCandidate(idx));
             list = list.push(item);
         }
+
         col = col.push(
-            scrollable(list)
-                .style(thin_scrollable_style(tokens))
-                .height(Length::Fixed(190.0)),
+            container(
+                scrollable(list)
+                    .style(thin_scrollable_style(tokens))
+                    .height(Length::Fixed(245.0)),
+            )
+            .padding(8)
+            .width(Length::Fill)
+            .style(list_well_style(tokens)),
         );
     }
     col
@@ -626,42 +798,37 @@ pub fn view_custom_agent_modal<'a>(
     };
 
     let mut card = column![
-        row![
-            agent_brand_badge("custom", tokens, 34.0, false),
-            text(s.modal_custom_agent_title)
-                .size(18)
-                .color(tokens.text_primary),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center),
-        horizontal_rule(1),
-        text(s.field_agent_id).size(12).color(tokens.text_secondary),
+        modal_header(
+            tokens,
+            Some(agent_brand_badge("custom", tokens, 34.0, false)),
+            s.modal_custom_agent_title,
+            None,
+        ),
+        divider(tokens),
+        section_eyebrow(s.field_agent_id, tokens),
         text_input("my-agent", &form.id)
             .on_input(Message::CustomIdChanged)
             .style(modern_input_style(tokens))
+            .font(FONT_MONO)
             .padding([8, 12]),
-        text(s.field_agent_name)
-            .size(12)
-            .color(tokens.text_secondary),
+        section_eyebrow(s.field_agent_name, tokens),
         text_input("My Custom Agent", &form.name)
             .on_input(Message::CustomNameChanged)
             .style(modern_input_style(tokens))
             .padding([8, 12]),
-        text(s.field_short_tag)
-            .size(12)
-            .color(tokens.text_secondary),
+        section_eyebrow(s.field_short_tag, tokens),
         text_input("MY", &form.short_tag)
             .on_input(Message::CustomTagChanged)
             .style(modern_input_style(tokens))
+            .font(FONT_MONO)
             .padding([8, 12])
             .width(Length::Fixed(110.0)),
-        text(s.field_skills_dir)
-            .size(12)
-            .color(tokens.text_secondary),
+        section_eyebrow(s.field_skills_dir, tokens),
         row![
             text_input("C:\\Users\\...\\.my-agent\\skills", &form.skills_dir)
                 .on_input(Message::CustomSkillsDirChanged)
                 .style(modern_input_style(tokens))
+                .font(FONT_MONO)
                 .padding([8, 12])
                 .width(Length::Fill),
             button(text(s.btn_browse).size(12))
@@ -670,11 +837,12 @@ pub fn view_custom_agent_modal<'a>(
                 .on_press(Message::PickCustomSkillsDir),
         ]
         .spacing(8),
-        text(s.field_mcp_path).size(12).color(tokens.text_secondary),
+        section_eyebrow(s.field_mcp_path, tokens),
         row![
             text_input("C:\\Users\\...\\.my-agent\\mcp.json", &form.mcp_config_path)
                 .on_input(Message::CustomMcpPathChanged)
                 .style(modern_input_style(tokens))
+                .font(FONT_MONO)
                 .padding([8, 12])
                 .width(Length::Fill),
             button(text(s.btn_browse).size(12))
@@ -685,30 +853,26 @@ pub fn view_custom_agent_modal<'a>(
         .spacing(8),
         row![
             column![
-                text(s.field_mcp_format)
-                    .size(12)
-                    .color(tokens.text_secondary),
+                section_eyebrow(s.field_mcp_format, tokens),
                 button(text(fmt_label).size(12))
                     .padding([7, 13])
                     .style(subtle_button_style(tokens, false))
                     .on_press(Message::CycleCustomMcpFormat),
             ]
-            .spacing(4),
+            .spacing(5),
             column![
-                text(s.field_mcp_toggle)
-                    .size(12)
-                    .color(tokens.text_secondary),
+                section_eyebrow(s.field_mcp_toggle, tokens),
                 button(text(toggle_label).size(12))
                     .padding([7, 13])
                     .style(subtle_button_style(tokens, false))
                     .on_press(Message::CycleCustomMcpToggle),
             ]
-            .spacing(4),
+            .spacing(5),
         ]
         .spacing(16),
     ]
     .spacing(9)
-    .max_width(580);
+    .max_width(600);
 
     if let Some(err) = &form.error {
         card = card.push(text(err).size(12).color(tokens.danger));
@@ -721,7 +885,7 @@ pub fn view_custom_agent_modal<'a>(
                 .padding([9, 16])
                 .style(subtle_button_style(tokens, false))
                 .on_press(Message::CloseModal),
-            button(text(s.btn_save).size(13))
+            button(text(s.btn_save).size(13).font(FONT_UI_BOLD))
                 .padding([9, 18])
                 .style(primary_button_style(tokens))
                 .on_press(Message::SaveCustomAgent),
@@ -733,7 +897,7 @@ pub fn view_custom_agent_modal<'a>(
 }
 
 fn center_modal<'a>(tokens: UiTokens, inner: Element<'a, Message>) -> Element<'a, Message> {
-    container(container(inner).padding(24).style(modal_card_style(tokens)))
+    container(container(inner).padding(26).style(modal_card_style(tokens)))
         .width(Length::Fill)
         .height(Length::Fill)
         .center_x(Length::Fill)
