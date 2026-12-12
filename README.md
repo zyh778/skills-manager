@@ -1,31 +1,60 @@
 # Skills Manager
 
-跨平台（Windows / Linux）纯 Rust 原生 GUI 的 AI Agent Skills 与 MCP 统一管理工具，基于 Rust + [`iced`](https://iced.rs/) 构建。
+跨平台（Windows / Linux）纯 Rust 原生 GUI 的 AI Agent Skills 与 MCP 统一管理工具，基于 Rust + [`iced`](https://iced.rs/) 构建，零 WebView 依赖、单二进制分发。
 
 ## 核心特性
 
-- **自动发现与接入全平台 Agent**：内置 Claude Code、Claude Desktop、Codex、Gemini CLI、Antigravity、Cursor、GitHub Copilot、VS Code、OpenCode、Windsurf、Kiro、Trae、Cline/Roo、`~/.agents` 等适配器，并支持在界面中自定义接入新 Agent。
-- **全局 & 项目双作用域**：默认管理用户全局 Agent，同时可收藏任意项目工作区目录，支持全局与项目间互拷。
+- **自动发现与接入全平台 Agent**：
+  - 内置 14 款主流 Agent 适配器：Claude Code、Claude Desktop、OpenAI Codex、Antigravity、Gemini CLI、Cursor、GitHub Copilot、VS Code、OpenCode、Windsurf、Kiro、Trae、Cline / Roo Code，以及跨工具通用目录 `~/.agents`。
+  - 支持在 GUI 内新增/删除自定义 Agent 规则，无需修改代码即可接入新工具。
+  - 支持**全局作用域**与**收藏的项目工作区**双作用域，并支持全局 ↔ 项目间互拷。
 - **Skills 完整生命周期**：
-  - 外部隔离仓实现零侵入快速启用/禁用（免 Windows 管理员权限、无沙箱软链坑）
-  - 按钮式跨 Agent 一键复制与矩阵总览一键安装，带 SHA-256 哈希比对与冲突保护
-  - 本地目录/ZIP 导入、Git/GitHub URL 多 Skill 扫描安装、空白模板新建
-  - 只读扫描插件内嵌 Skills 并支持一键复制导出
+  - **零侵入快速开关**：通过 `~/.skills-manager/vault/disabled-skills/` 外部隔离仓原子移入/移出实现启用与禁用（Windows 免管理员/开发者模式权限，无沙箱软链坑，还原时精确回到原目录）。
+  - **按钮式跨 Agent 一键复制与矩阵总览**：单 Agent 列表每行配快捷操作按钮、支持多选批量复制；跨 Agent 总览矩阵点击 `+` 即可一键复制安装；内置 SHA-256 目录内容指纹比对、跨端差异徽标与冲突弹窗（覆盖自动备份 / 重命名保留 / 跳过）。
+  - **多源安装与插件导出**：支持本地目录、`.zip` / `.skill` 归档、Git / GitHub URL（支持 `owner/repo` 与 `/tree/branch/subpath`，优先系统 `git` 并提供 GitHub Archive ZIP 回退）与新建空白模板；只读发现插件内嵌 Skills 并支持一键复制导出。
+  - **原生 Markdown 预览**：右侧可折叠详情抽屉直接渲染 `SKILL.md`。
 - **MCP 统一管理与协议探活**：
-  - 无损读写 JSON / TOML 异构配置，跨 Agent 一键复制自动转译格式
-  - 原生字段优先 + 托管暂存兜底双模开关，环境变量密钥自动脱敏
-  - 表单编辑 + 粘贴 JSON/TOML 片段导入
-  - 内置 MCP JSON-RPC 协议探活（stdio / HTTP / SSE），一键查看连通性与暴露的 Tools 列表
-- **安全三件套**：系统回收站删除、原子写入 + 滚动快照一键回滚、后台文件监听防抖热刷新。
+  - **异构无损读写与跨格式转译**：自动在 JSON `mcpServers`、VS Code `servers`、Codex TOML `[mcp_servers.*]`（`toml_edit` 保留注释与无关字段）与 OpenCode `mcp` 格式之间无损转译。
+  - **原生字段优先 + 托管暂存兜底开关**：对原生支持 `enabled`/`disabled` 的 Agent 直接改字段，其余 Agent 自动摘出至暂存区，禁用 100% 生效且不破坏配置校验。
+  - **可视化表单 + 粘贴 JSON/TOML 导入** + **环境变量/Token 自动脱敏展示**。
+  - **实时协议探活**：内置 stdio / Streamable HTTP / SSE MCP 握手（`initialize` + `tools/list`），超时受控、子进程自动回收，直接展示延迟、鉴权状态（401/403）与暴露的 Tools 列表。
+- **安全三件套**：
+  - 删除 Skill 默认移入系统回收站（符号链接仅移除链接本身，不伤原目标）。
+  - 写前原子写入 + 滚动快照自动备份（可自定义保留 10/20/50 份，GUI 一键回滚）。
+  - `notify` 600ms 防抖后台监听外部文件变更，自动静默热刷新。
+- **双语双主题**：中英双语一键切换 + 暗/亮色主题跟随系统或手动切换。
 
 ## 构建与运行
 
+### 前置依赖
+
+- **Rust** 1.80+（含 `cargo`）
+- **Windows**：Visual Studio Build Tools（MSVC）或 `x86_64-pc-windows-gnu` 工具链
+- **Linux（Ubuntu / Debian 示例）**：
+  ```bash
+  sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev libx11-dev pkg-config
+  ```
+
+### 本地开发与测试
+
 ```bash
-# 运行桌面端
+# 运行全部单元测试
+cargo test --workspace
+
+# 启动桌面应用
 cargo run -p skills-manager
 
-# 运行全部测试
-cargo test --workspace
+# 构建发布版单二进制
+cargo build --release -p skills-manager
 ```
 
-完整架构设计请参阅 [SPEC.md](SPEC.md)。
+## 工程目录
+
+```text
+├── Cargo.toml                  # Cargo Workspace 根配置
+├── SPEC.md                     # 完整架构与交互设计规范
+├── .github/workflows/ci.yml    # Windows + Linux 自动化构建与测试
+└── crates/
+    ├── core/                   # skills-manager-core（纯业务逻辑，零 GUI 依赖）
+    └── gui/                    # skills-manager（iced 原生桌面应用）
+```
