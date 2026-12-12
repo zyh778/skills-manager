@@ -1,0 +1,26 @@
+[package]
+name = "skills-manager-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+toml_edit.workspace = true
+thiserror.workspace = true
+dirs.workspace = true
+chrono.workspace = true
+walkdir.workspace = true
+sha2.workspace = true
+hex.workspace = true
+trash.workspace = true
+zip.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+notify-debouncer-mini.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
