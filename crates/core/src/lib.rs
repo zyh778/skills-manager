@@ -1,5 +1,6 @@
 pub mod adapters;
 pub mod error;
+pub mod mcp;
 pub mod model;
 pub mod safety;
 pub mod skills;
@@ -49,14 +50,20 @@ impl CoreEngine {
         adapters::discover_agents(&self.env, scope, &settings.custom_agents)
     }
 
-    /// 扫描指定作用域的完整工作区快照（Agents + Skills + 后续 M3 接入 MCP）
+    /// 扫描指定作用域的完整工作区快照（Agents + Skills + MCP）
     pub fn scan_workspace(&self, scope: &Scope, settings: &AppSettings) -> WorkspaceSnapshot {
         let agents = self.discover_agents(scope, settings);
         let mut skills = Vec::new();
+        let mut mcp_servers = Vec::new();
+        let mut warnings = Vec::new();
 
         for agent in &agents {
             if agent.detected || settings.show_uninstalled_agents {
                 skills.extend(skills::scan_agent_skills(&self.paths, agent, scope));
+                match mcp::scan_agent_mcp(&self.paths, agent, scope) {
+                    Ok(list) => mcp_servers.extend(list),
+                    Err(e) => warnings.push(format!("读取 {} MCP 失败: {e}", agent.name)),
+                }
             }
         }
 
@@ -64,8 +71,8 @@ impl CoreEngine {
             scope: Some(scope.clone()),
             agents,
             skills,
-            mcp_servers: Vec::new(),
-            warnings: Vec::new(),
+            mcp_servers,
+            warnings,
         }
     }
 
@@ -151,6 +158,62 @@ impl CoreEngine {
 
     pub fn delete_backup(&self, backup_id: &str) -> Result<()> {
         BackupManager::delete_backup(&self.paths, backup_id)
+    }
+
+    pub fn upsert_mcp_server(
+        &self,
+        settings: &AppSettings,
+        agent: &AgentProfile,
+        scope: &Scope,
+        entry: McpServerEntry,
+    ) -> Result<()> {
+        mcp::upsert_mcp_server(&self.paths, settings.max_backups, agent, scope, entry)
+    }
+
+    pub fn toggle_mcp_server(
+        &self,
+        settings: &AppSettings,
+        agent: &AgentProfile,
+        scope: &Scope,
+        server_name: &str,
+        target_enabled: bool,
+    ) -> Result<()> {
+        mcp::toggle_mcp_server(
+            &self.paths,
+            settings.max_backups,
+            agent,
+            scope,
+            server_name,
+            target_enabled,
+        )
+    }
+
+    pub fn delete_mcp_server(
+        &self,
+        settings: &AppSettings,
+        agent: &AgentProfile,
+        scope: &Scope,
+        server_name: &str,
+    ) -> Result<()> {
+        mcp::delete_mcp_server(&self.paths, settings.max_backups, agent, scope, server_name)
+    }
+
+    pub fn copy_mcp_to_agent(
+        &self,
+        settings: &AppSettings,
+        source: &McpServerEntry,
+        target_agent: &AgentProfile,
+        target_scope: &Scope,
+        overwrite: bool,
+    ) -> Result<bool> {
+        mcp::copy_mcp_to_agent(
+            &self.paths,
+            settings.max_backups,
+            source,
+            target_agent,
+            target_scope,
+            overwrite,
+        )
     }
 }
 
