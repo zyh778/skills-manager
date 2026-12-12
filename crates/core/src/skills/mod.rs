@@ -1,5 +1,15 @@
+pub mod installer;
+pub mod ops;
 pub mod scanner;
 
+pub use installer::{
+    discover_skill_candidates_in_dir, fetch_git_source, inspect_local_source, parse_git_spec,
+    ParsedGitSpec, SkillCandidate, StagedSkillBundle,
+};
+pub use ops::{
+    copy_skill_dir_to_agent, copy_skill_to_agent, create_skill_template, delete_skill,
+    toggle_skill, validate_skill_dir_name, ConflictResolution, CopyOutcome,
+};
 pub use scanner::{
     compute_skill_dir_stats, disabled_meta_path, parse_skill_markdown, scan_agent_skills,
     DisabledSkillMeta,

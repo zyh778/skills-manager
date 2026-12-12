@@ -1,6 +1,7 @@
 mod app;
 mod i18n;
 mod theme;
+mod views;
 
 use app::SkillsManagerApp;
 use iced::{Font, Size};
@@ -21,8 +22,8 @@ fn main() -> iced::Result {
     .theme(SkillsManagerApp::theme)
     .default_font(DEFAULT_UI_FONT)
     .window(iced::window::Settings {
-        size: Size::new(1280.0, 820.0),
-        min_size: Some(Size::new(960.0, 640.0)),
+        size: Size::new(1320.0, 840.0),
+        min_size: Some(Size::new(980.0, 640.0)),
         ..Default::default()
     })
     .run_with(SkillsManagerApp::new)

@@ -268,3 +268,22 @@ pub fn danger_button_style(
         }
     }
 }
+
+pub fn status_pill_button_style(
+    fg: Color,
+    bg_soft: Color,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered);
+        button::Style {
+            background: Some(Background::Color(if hovered { fg } else { bg_soft })),
+            text_color: if hovered { Color::WHITE } else { fg },
+            border: Border {
+                color: fg,
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
