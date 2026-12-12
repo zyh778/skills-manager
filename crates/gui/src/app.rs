@@ -3,20 +3,23 @@ use crate::theme::{
     badge_style, danger_button_style, drawer_style, nav_button_style, primary_button_style,
     sidebar_style, status_pill_button_style, subtle_button_style, surface_card_style, UiTokens,
 };
-use crate::views::{matrix, mcp, modals};
+use crate::views::{backups, matrix, mcp, modals};
+use iced::futures::SinkExt;
 use iced::widget::{
     button, column, container, horizontal_rule, markdown, row, scrollable, text, text_editor,
     text_input, tooltip, Space,
 };
 use iced::{Alignment, Element, Length, Subscription, Task, Theme};
 use skills_manager_core::{
-    AppSettings, ConflictResolution, CopyOutcome, CoreEngine, CustomAgentSpec, Language, McpFormat,
-    McpProbeResult, McpServerEntry, McpToggleCapability, McpTransport, Scope, SkillEntry,
-    SkillOrigin, StagedSkillBundle, ThemePreference, WorkspaceSnapshot,
+    AppSettings, BackupEntry, ConflictResolution, CopyOutcome, CoreEngine, CustomAgentSpec,
+    Language, McpFormat, McpProbeResult, McpServerEntry, McpToggleCapability, McpTransport, Scope,
+    SkillEntry, SkillOrigin, StagedSkillBundle, ThemePreference, WatchPlan, WorkspaceSnapshot,
+    WorkspaceWatcher,
 };
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MainNav {
@@ -296,6 +299,13 @@ pub enum Message {
         source: McpServerEntry,
         target_agent_id: String,
     },
+    // 快照回滚与文件监听
+    ReloadBackups,
+    RestoreBackup(String),
+    DeleteBackup(String),
+    SetMaxBackups(usize),
+    ToggleWatcher,
+    ExternalFilesChanged,
 }
 
 pub struct SkillsManagerApp {
@@ -309,7 +319,12 @@ pub struct SkillsManagerApp {
     pub selected_mcp_key: Option<(String, String)>,
     pub probing_mcps: HashSet<(String, String)>,
     pub probe_results: HashMap<(String, String), McpProbeResult>,
+    pub backups: Vec<BackupEntry>,
+    pub watcher_enabled: bool,
     loading: bool,
+    watch_plan: WatchPlan,
+    watch_generation: u64,
+    last_internal_write: Option<Instant>,
     nav: MainNav,
     agent_tab: AgentTab,
     skill_filter: SkillFilter,
@@ -329,6 +344,7 @@ impl SkillsManagerApp {
         let engine = CoreEngine::new().expect("无法初始化核心引擎");
         let settings = engine.load_settings().unwrap_or_default();
         let active_scope = Scope::Global;
+        let backups = engine.list_backups().unwrap_or_default();
 
         let app = Self {
             engine: engine.clone(),
@@ -341,7 +357,12 @@ impl SkillsManagerApp {
             selected_mcp_key: None,
             probing_mcps: HashSet::new(),
             probe_results: HashMap::new(),
+            backups,
+            watcher_enabled: true,
             loading: true,
+            watch_plan: WatchPlan::default(),
+            watch_generation: 0,
+            last_internal_write: None,
             nav: MainNav::Matrix,
             agent_tab: AgentTab::Skills,
             skill_filter: SkillFilter::All,
@@ -368,6 +389,17 @@ impl SkillsManagerApp {
 
     fn trigger_rescan(&mut self) -> Task<Message> {
         self.loading = true;
+        self.last_internal_write = Some(Instant::now());
+        self.backups = self.engine.list_backups().unwrap_or_default();
+        Self::spawn_scan(
+            self.engine.clone(),
+            self.active_scope.clone(),
+            self.settings.clone(),
+        )
+    }
+
+    fn trigger_quiet_rescan(&mut self) -> Task<Message> {
+        self.backups = self.engine.list_backups().unwrap_or_default();
         Self::spawn_scan(
             self.engine.clone(),
             self.active_scope.clone(),
@@ -386,7 +418,30 @@ impl SkillsManagerApp {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        Subscription::none()
+        if !self.watcher_enabled || self.watch_plan.is_empty() {
+            return Subscription::none();
+        }
+        let plan = self.watch_plan.clone();
+        let sub_id = (
+            self.watch_generation,
+            self.active_scope.stable_id(),
+            plan.recursive_dirs.len(),
+            plan.shallow_dirs.len(),
+        );
+        Subscription::run_with_id(
+            sub_id,
+            iced::stream::channel(16, move |mut output| async move {
+                let Ok((_watcher, mut rx)) = WorkspaceWatcher::start(&plan, 600) else {
+                    std::future::pending::<()>().await;
+                    return;
+                };
+                while rx.recv().await.is_some() {
+                    if output.send(Message::ExternalFilesChanged).await.is_err() {
+                        break;
+                    }
+                }
+            }),
+        )
     }
 
     fn persist_settings(&mut self) {
@@ -487,8 +542,15 @@ impl SkillsManagerApp {
             Message::WorkspaceScanned(snap) => {
                 self.loading = false;
                 self.skill_diffs = CoreEngine::skill_diff_map(&snap.skills);
+                let new_plan = WatchPlan::for_agents(&self.engine.paths, &snap.agents);
+                if new_plan.recursive_dirs != self.watch_plan.recursive_dirs
+                    || new_plan.shallow_dirs != self.watch_plan.shallow_dirs
+                {
+                    self.watch_plan = new_plan;
+                    self.watch_generation = self.watch_generation.wrapping_add(1);
+                }
                 self.snapshot = snap;
-                // 若当前选中的 Skill 已被移除，清理详情抽屉
+                self.backups = self.engine.list_backups().unwrap_or_default();
                 if let Some((aid, path)) = &self.selected_skill_key {
                     let exists = self
                         .snapshot
@@ -498,6 +560,9 @@ impl SkillsManagerApp {
                     if !exists {
                         self.selected_skill_key = None;
                         self.preview_items.clear();
+                    } else {
+                        let p = path.clone();
+                        self.load_skill_preview(&p);
                     }
                 }
                 if let Some((aid, name)) = &self.selected_mcp_key {
@@ -1687,6 +1752,53 @@ impl SkillsManagerApp {
                     }
                 }
             }
+            // === 快照回滚与文件监听 ===
+            Message::ReloadBackups => {
+                self.backups = self.engine.list_backups().unwrap_or_default();
+                Task::none()
+            }
+            Message::RestoreBackup(backup_id) => {
+                match self.engine.restore_backup(&self.settings, &backup_id) {
+                    Ok(entry) => {
+                        self.status_banner = Some((
+                            format!("已回滚快照 '{}' 至 {}", entry.description, entry.original_path.display()),
+                            false,
+                        ));
+                        self.trigger_rescan()
+                    }
+                    Err(e) => {
+                        self.status_banner = Some((e.to_string(), true));
+                        Task::none()
+                    }
+                }
+            }
+            Message::DeleteBackup(backup_id) => {
+                if let Err(e) = self.engine.delete_backup(&backup_id) {
+                    self.status_banner = Some((e.to_string(), true));
+                } else {
+                    self.backups = self.engine.list_backups().unwrap_or_default();
+                }
+                Task::none()
+            }
+            Message::SetMaxBackups(limit) => {
+                self.settings.max_backups = limit;
+                self.persist_settings();
+                Task::none()
+            }
+            Message::ToggleWatcher => {
+                self.watcher_enabled = !self.watcher_enabled;
+                self.watch_generation = self.watch_generation.wrapping_add(1);
+                Task::none()
+            }
+            Message::ExternalFilesChanged => {
+                // 抑制本应用自身刚落盘触发的短暂回声事件
+                if let Some(ts) = self.last_internal_write {
+                    if ts.elapsed() < Duration::from_millis(1400) {
+                        return Task::none();
+                    }
+                }
+                self.trigger_quiet_rescan()
+            }
         }
     }
 
@@ -1986,17 +2098,7 @@ impl SkillsManagerApp {
                 root = root.push(matrix::view_matrix(self, tokens, s));
             }
             MainNav::Backups => {
-                root = root.push(text(s.nav_backups).size(20).color(tokens.text_primary));
-                root = root.push(
-                    container(
-                        text(s.backups_coming_soon)
-                            .size(14)
-                            .color(tokens.text_secondary),
-                    )
-                    .padding(20)
-                    .width(Length::Fill)
-                    .style(surface_card_style(tokens, false)),
-                );
+                root = root.push(backups::view_backups(self, tokens, s));
             }
             MainNav::Agent(agent_id) => {
                 if let Some(agent) = self.snapshot.agents.iter().find(|a| &a.id == agent_id) {

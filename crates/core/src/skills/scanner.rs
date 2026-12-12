@@ -1,12 +1,13 @@
-use crate::error::{CoreError, Result};
+use crate::error::Result;
 use crate::model::{AgentProfile, Scope, SkillEntry, SkillOrigin};
 use crate::store::AppPaths;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,14 +86,40 @@ pub fn parse_skill_markdown(content: &str, fallback_dir_name: &str) -> (String, 
 }
 
 fn should_skip_hash_entry(name: &str) -> bool {
-    matches!(name, ".git" | ".DS_Store" | "Thumbs.db" | "__pycache__")
+    matches!(
+        name,
+        ".git"
+            | ".hg"
+            | ".svn"
+            | ".DS_Store"
+            | "Thumbs.db"
+            | "__pycache__"
+            | "node_modules"
+            | ".venv"
+            | "venv"
+            | "target"
+            | ".cache"
+            | "cache"
+            | ".pytest_cache"
+            | ".mypy_cache"
+            | ".next"
+            | ".nuxt"
+            | "dist"
+            | "build"
+    )
 }
 
-/// 计算 Skill 目录内容的确定性 SHA-256 指纹与文件统计信息
+const MAX_INLINE_HASH_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_TOTAL_HASH_BYTES: u64 = 12 * 1024 * 1024;
+const MAX_WALK_FILES_PER_SKILL: usize = 400;
+
+/// 计算 Skill 目录内容的确定性 SHA-256 指纹与文件统计信息（防大依赖目录与软链循环）
 pub fn compute_skill_dir_stats(dir: &Path) -> Result<(String, usize, u64)> {
-    let mut files: Vec<(String, PathBuf)> = Vec::new();
-    for entry in WalkDir::new(dir)
-        .follow_links(true)
+    let root = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut files: Vec<(String, PathBuf, u64, u64)> = Vec::new();
+    for entry in WalkDir::new(&root)
+        .max_depth(8)
+        .follow_links(false)
         .into_iter()
         .filter_entry(|e| {
             if e.depth() == 0 {
@@ -109,11 +136,21 @@ pub fn compute_skill_dir_stats(dir: &Path) -> Result<(String, usize, u64)> {
         if entry.file_type().is_file() {
             let rel = entry
                 .path()
-                .strip_prefix(dir)
+                .strip_prefix(&root)
                 .unwrap_or(entry.path())
                 .to_string_lossy()
                 .replace('\\', "/");
-            files.push((rel, entry.path().to_path_buf()));
+            let meta = entry.metadata().ok();
+            let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            let mtime = meta
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            files.push((rel, entry.path().to_path_buf(), size, mtime));
+            if files.len() >= MAX_WALK_FILES_PER_SKILL {
+                break;
+            }
         }
     }
 
@@ -121,18 +158,100 @@ pub fn compute_skill_dir_stats(dir: &Path) -> Result<(String, usize, u64)> {
 
     let mut hasher = Sha256::new();
     let mut total_bytes: u64 = 0;
+    let mut hashed_bytes: u64 = 0;
 
-    for (rel, path) in &files {
+    for (rel, path, size, mtime) in &files {
         hasher.update(rel.as_bytes());
         hasher.update([0u8]);
-        let bytes = fs::read(path).map_err(|e| CoreError::io(path, e))?;
-        total_bytes += bytes.len() as u64;
-        hasher.update((bytes.len() as u64).to_le_bytes());
-        hasher.update(&bytes);
+        total_bytes = total_bytes.saturating_add(*size);
+        hasher.update(size.to_le_bytes());
+
+        if *size <= MAX_INLINE_HASH_FILE_BYTES
+            && hashed_bytes.saturating_add(*size) <= MAX_TOTAL_HASH_BYTES
+        {
+            if let Ok(bytes) = fs::read(path) {
+                hashed_bytes = hashed_bytes.saturating_add(bytes.len() as u64);
+                hasher.update(&bytes);
+            }
+        } else {
+            // 超大二进制附件采用元信息指纹，避免拖慢扫描
+            hasher.update(b"META:");
+            hasher.update(mtime.to_le_bytes());
+        }
         hasher.update([0xffu8]);
     }
 
     Ok((hex::encode(hasher.finalize()), files.len(), total_bytes))
+}
+
+/// 快速确定性扫描指纹（复用已读入内存的 SKILL.md 全文 + 附属文件相对路径与字节数，不逐个打开上万附属文件）
+fn compute_fast_scan_stats(skill_dir: &Path, skill_md_bytes: &[u8]) -> (String, usize, u64) {
+    let root = fs::canonicalize(skill_dir).unwrap_or_else(|_| skill_dir.to_path_buf());
+    let mut files: Vec<(String, u64)> = Vec::new();
+    for entry in WalkDir::new(&root)
+        .max_depth(6)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            let name = e.file_name().to_string_lossy();
+            !should_skip_hash_entry(&name)
+        })
+    {
+        let Ok(entry) = entry else { continue };
+        if entry.file_type().is_file() {
+            let rel = entry
+                .path()
+                .strip_prefix(&root)
+                .unwrap_or(entry.path())
+                .to_string_lossy()
+                .replace('\\', "/");
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            files.push((rel, size));
+            if files.len() >= MAX_WALK_FILES_PER_SKILL {
+                break;
+            }
+        }
+    }
+
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"SKILLMD:");
+    hasher.update((skill_md_bytes.len() as u64).to_le_bytes());
+    hasher.update(skill_md_bytes);
+    hasher.update([0xffu8]);
+
+    let mut total_bytes: u64 = 0;
+    for (rel, size) in &files {
+        total_bytes = total_bytes.saturating_add(*size);
+        hasher.update(rel.as_bytes());
+        hasher.update([0u8]);
+        hasher.update(size.to_le_bytes());
+        hasher.update([0xfeu8]);
+    }
+
+    (hex::encode(hasher.finalize()), files.len().max(1), total_bytes)
+}
+
+fn compute_cached_stats(
+    skill_dir: &Path,
+    skill_md_bytes: &[u8],
+    origin: &SkillOrigin,
+    cache: &mut HashMap<PathBuf, (String, usize, u64)>,
+) -> (String, usize, u64) {
+    if origin.is_read_only() {
+        return (String::new(), 1, skill_md_bytes.len() as u64);
+    }
+    let key = fs::canonicalize(skill_dir).unwrap_or_else(|_| skill_dir.to_path_buf());
+    if let Some(hit) = cache.get(&key) {
+        return hit.clone();
+    }
+    let computed = compute_fast_scan_stats(&key, skill_md_bytes);
+    cache.insert(key, computed.clone());
+    computed
 }
 
 fn detect_origin(path: &Path) -> SkillOrigin {
@@ -152,6 +271,7 @@ fn build_skill_entry(
     scope: &Scope,
     enabled: bool,
     origin: SkillOrigin,
+    hash_cache: &mut HashMap<PathBuf, (String, usize, u64)>,
 ) -> Option<SkillEntry> {
     let skill_md = skill_dir.join("SKILL.md");
     if !skill_md.is_file() {
@@ -161,7 +281,7 @@ fn build_skill_entry(
     let md_content = fs::read_to_string(&skill_md).unwrap_or_default();
     let (display_name, description) = parse_skill_markdown(&md_content, &dir_name);
     let (content_hash, file_count, total_bytes) =
-        compute_skill_dir_stats(skill_dir).unwrap_or_else(|_| (String::new(), 1, 0));
+        compute_cached_stats(skill_dir, md_content.as_bytes(), &origin, hash_cache);
 
     let modified_at = fs::metadata(&skill_md)
         .ok()
@@ -194,6 +314,17 @@ pub fn scan_agent_skills(
     agent: &AgentProfile,
     scope: &Scope,
 ) -> Vec<SkillEntry> {
+    let mut cache = HashMap::new();
+    scan_agent_skills_with_cache(app_paths, agent, scope, &mut cache)
+}
+
+/// 带跨 Agent 真实路径哈希缓存的扫描函数（大幅加速多 Agent 共用软链场景）
+pub fn scan_agent_skills_with_cache(
+    app_paths: &AppPaths,
+    agent: &AgentProfile,
+    scope: &Scope,
+    hash_cache: &mut HashMap<PathBuf, (String, usize, u64)>,
+) -> Vec<SkillEntry> {
     let mut results = Vec::new();
     let mut seen_keys: HashSet<String> = HashSet::new();
 
@@ -215,9 +346,15 @@ pub fn scan_agent_skills(
                 continue;
             }
             let origin = detect_origin(&path);
-            if let Some(skill) =
-                build_skill_entry(&path, dir.clone(), &agent.id, scope, true, origin)
-            {
+            if let Some(skill) = build_skill_entry(
+                &path,
+                dir.clone(),
+                &agent.id,
+                scope,
+                true,
+                origin,
+                hash_cache,
+            ) {
                 seen_keys.insert(skill.canonical_key());
                 results.push(skill);
             }
@@ -243,9 +380,15 @@ pub fn scan_agent_skills(
                     .unwrap_or_else(|| disabled_root.clone());
 
                 let origin = detect_origin(&path);
-                if let Some(skill) =
-                    build_skill_entry(&path, active_parent, &agent.id, scope, false, origin)
-                {
+                if let Some(skill) = build_skill_entry(
+                    &path,
+                    active_parent,
+                    &agent.id,
+                    scope,
+                    false,
+                    origin,
+                    hash_cache,
+                ) {
                     if !seen_keys.contains(&skill.canonical_key()) {
                         seen_keys.insert(skill.canonical_key());
                         results.push(skill);
@@ -255,20 +398,35 @@ pub fn scan_agent_skills(
         }
     }
 
-    // 3. 只读扫描插件内嵌 Skills（限定深度 <= 5，跳过 node_modules/.git）
+    // 3. 只读扫描插件内嵌 Skills（限定深度 <= 4，跳过重型缓存/依赖目录）
     for plugin_root in &agent.plugin_dirs {
         if !plugin_root.is_dir() {
             continue;
         }
         for entry in WalkDir::new(plugin_root)
-            .max_depth(5)
+            .max_depth(4)
             .follow_links(false)
             .into_iter()
             .filter_entry(|e| {
+                if e.depth() == 0 {
+                    return true;
+                }
                 let name = e.file_name().to_string_lossy();
                 !matches!(
                     name.as_ref(),
-                    "node_modules" | ".git" | "target" | "dist" | "__pycache__"
+                    "node_modules"
+                        | ".git"
+                        | "target"
+                        | "dist"
+                        | "build"
+                        | "__pycache__"
+                        | ".venv"
+                        | "venv"
+                        | "cache"
+                        | ".cache"
+                        | "backups"
+                        | "logs"
+                        | "marketplaces"
                 )
             })
         {
@@ -302,6 +460,7 @@ pub fn scan_agent_skills(
                 scope,
                 true,
                 SkillOrigin::PluginReadOnly { plugin_name: rel },
+                hash_cache,
             ) {
                 results.push(skill);
             }

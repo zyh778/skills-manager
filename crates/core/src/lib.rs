@@ -5,6 +5,7 @@ pub mod model;
 pub mod safety;
 pub mod skills;
 pub mod store;
+pub mod watcher;
 
 pub use adapters::EnvPaths;
 pub use error::{CoreError, Result};
@@ -14,6 +15,7 @@ pub use skills::{
     ConflictResolution, CopyOutcome, SkillCandidate, StagedSkillBundle,
 };
 pub use store::AppPaths;
+pub use watcher::{WatchPlan, WorkspaceWatcher};
 
 use std::collections::HashMap;
 
@@ -50,20 +52,43 @@ impl CoreEngine {
         adapters::discover_agents(&self.env, scope, &settings.custom_agents)
     }
 
-    /// 扫描指定作用域的完整工作区快照（Agents + Skills + MCP）
+    /// 扫描指定作用域的完整工作区快照（按 Agent 并行扫描 Skills + MCP）
     pub fn scan_workspace(&self, scope: &Scope, settings: &AppSettings) -> WorkspaceSnapshot {
         let agents = self.discover_agents(scope, settings);
+        let active_agents: Vec<&AgentProfile> = agents
+            .iter()
+            .filter(|a| a.detected || settings.show_uninstalled_agents)
+            .collect();
+
+        let per_agent_results: Vec<(Vec<SkillEntry>, Vec<McpServerEntry>, Option<String>)> =
+            std::thread::scope(|s| {
+                let handles: Vec<_> = active_agents
+                    .iter()
+                    .map(|agent| {
+                        let paths = &self.paths;
+                        s.spawn(move || {
+                            let sk = skills::scan_agent_skills(paths, agent, scope);
+                            match mcp::scan_agent_mcp(paths, agent, scope) {
+                                Ok(mcps) => (sk, mcps, None),
+                                Err(e) => (sk, Vec::new(), Some(format!("读取 {} MCP 失败: {e}", agent.name))),
+                            }
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap_or_default())
+                    .collect()
+            });
+
         let mut skills = Vec::new();
         let mut mcp_servers = Vec::new();
         let mut warnings = Vec::new();
-
-        for agent in &agents {
-            if agent.detected || settings.show_uninstalled_agents {
-                skills.extend(skills::scan_agent_skills(&self.paths, agent, scope));
-                match mcp::scan_agent_mcp(&self.paths, agent, scope) {
-                    Ok(list) => mcp_servers.extend(list),
-                    Err(e) => warnings.push(format!("读取 {} MCP 失败: {e}", agent.name)),
-                }
+        for (sk, mcps, warn) in per_agent_results {
+            skills.extend(sk);
+            mcp_servers.extend(mcps);
+            if let Some(w) = warn {
+                warnings.push(w);
             }
         }
 
