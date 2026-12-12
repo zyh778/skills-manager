@@ -28,3 +28,10 @@ tempfile = "3"
 iced = { version = "0.13.1", features = ["tokio", "markdown", "advanced"] }
 rfd = "0.15"
 open = "5"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
