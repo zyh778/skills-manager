@@ -3,18 +3,18 @@ use crate::theme::{
     badge_style, danger_button_style, drawer_style, nav_button_style, primary_button_style,
     sidebar_style, status_pill_button_style, subtle_button_style, surface_card_style, UiTokens,
 };
-use crate::views::{matrix, modals};
+use crate::views::{matrix, mcp, modals};
 use iced::widget::{
-    button, column, container, horizontal_rule, markdown, row, scrollable, text, text_input,
-    tooltip, Space,
+    button, column, container, horizontal_rule, markdown, row, scrollable, text, text_editor,
+    text_input, tooltip, Space,
 };
 use iced::{Alignment, Element, Length, Subscription, Task, Theme};
 use skills_manager_core::{
     AppSettings, ConflictResolution, CopyOutcome, CoreEngine, CustomAgentSpec, Language, McpFormat,
-    McpToggleCapability, Scope, SkillEntry, SkillOrigin, StagedSkillBundle, ThemePreference,
-    WorkspaceSnapshot,
+    McpProbeResult, McpServerEntry, McpToggleCapability, McpTransport, Scope, SkillEntry,
+    SkillOrigin, StagedSkillBundle, ThemePreference, WorkspaceSnapshot,
 };
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -124,13 +124,54 @@ pub struct InstallModalState {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpEditorTab {
+    Form,
+    PasteSnippet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpTransportKind {
+    Stdio,
+    Http,
+    Sse,
+}
+
+pub struct McpEditorModalState {
+    pub agent_id: String,
+    pub editing_existing: bool,
+    pub original_name: Option<String>,
+    pub existing_extra: BTreeMap<String, serde_json::Value>,
+    pub existing_enabled: bool,
+    pub existing_stashed: bool,
+    pub tab: McpEditorTab,
+    pub name: String,
+    pub transport_kind: McpTransportKind,
+    pub command: String,
+    pub args: String,
+    pub cwd: String,
+    pub url: String,
+    pub kv_editor: text_editor::Content,
+    pub snippet_editor: text_editor::Content,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone)]
+pub struct CopyMcpModalState {
+    pub source: McpServerEntry,
+    pub target_scope: Scope,
+    pub selected_target_ids: HashSet<String>,
+    pub overwrite: bool,
+}
+
 pub enum ActiveModal {
     CustomAgent(CustomAgentForm),
     CopySkill(CopyModalState),
     Conflict(ConflictModalState),
     DeleteSkill(DeleteModalState),
     InstallSkill(InstallModalState),
+    McpEditor(McpEditorModalState),
+    CopyMcp(CopyMcpModalState),
 }
 
 #[derive(Debug, Default, Clone)]
@@ -219,6 +260,42 @@ pub enum Message {
     CycleCustomMcpToggle,
     SaveCustomAgent,
     DeleteCustomAgent(String),
+    // MCP 管理与协议探活
+    ToggleMaskSecrets,
+    SelectMcp(String, String),
+    ToggleMcp {
+        agent_id: String,
+        server_name: String,
+        target_enabled: bool,
+    },
+    DeleteMcp {
+        agent_id: String,
+        server_name: String,
+    },
+    ProbeMcp(McpServerEntry),
+    McpProbeFinished(McpProbeResult),
+    OpenMcpAddModal(String),
+    OpenMcpEditModal(McpServerEntry),
+    McpEditorTabChanged(McpEditorTab),
+    McpFormNameChanged(String),
+    McpFormTransportChanged(McpTransportKind),
+    McpFormCommandChanged(String),
+    McpFormArgsChanged(String),
+    McpFormCwdChanged(String),
+    McpFormUrlChanged(String),
+    McpFormKvAction(text_editor::Action),
+    McpSnippetAction(text_editor::Action),
+    SaveMcpForm,
+    ImportMcpSnippet,
+    OpenCopyMcpModal(McpServerEntry),
+    CopyMcpScopeChanged(Scope),
+    CopyMcpToggleTarget(String),
+    CopyMcpToggleOverwrite,
+    ExecuteCopyMcpModal,
+    MatrixQuickCopyMcp {
+        source: McpServerEntry,
+        target_agent_id: String,
+    },
 }
 
 pub struct SkillsManagerApp {
@@ -229,6 +306,9 @@ pub struct SkillsManagerApp {
     pub skill_diffs: HashMap<String, bool>,
     pub matrix_tab: MatrixTab,
     pub search_query: String,
+    pub selected_mcp_key: Option<(String, String)>,
+    pub probing_mcps: HashSet<(String, String)>,
+    pub probe_results: HashMap<(String, String), McpProbeResult>,
     loading: bool,
     nav: MainNav,
     agent_tab: AgentTab,
@@ -258,6 +338,9 @@ impl SkillsManagerApp {
             skill_diffs: HashMap::new(),
             matrix_tab: MatrixTab::Skills,
             search_query: String::new(),
+            selected_mcp_key: None,
+            probing_mcps: HashSet::new(),
+            probe_results: HashMap::new(),
             loading: true,
             nav: MainNav::Matrix,
             agent_tab: AgentTab::Skills,
@@ -417,6 +500,16 @@ impl SkillsManagerApp {
                         self.preview_items.clear();
                     }
                 }
+                if let Some((aid, name)) = &self.selected_mcp_key {
+                    let exists = self
+                        .snapshot
+                        .mcp_servers
+                        .iter()
+                        .any(|m| &m.agent_id == aid && &m.name == name);
+                    if !exists {
+                        self.selected_mcp_key = None;
+                    }
+                }
                 Task::none()
             }
             Message::Refresh => {
@@ -430,6 +523,7 @@ impl SkillsManagerApp {
             Message::SelectScope(scope) => {
                 self.active_scope = scope;
                 self.selected_skill_key = None;
+                self.selected_mcp_key = None;
                 self.batch_selected_paths.clear();
                 self.preview_items.clear();
                 self.trigger_rescan()
@@ -467,6 +561,7 @@ impl SkillsManagerApp {
             Message::SelectNav(nav) => {
                 self.nav = nav;
                 self.selected_skill_key = None;
+                self.selected_mcp_key = None;
                 self.batch_selected_paths.clear();
                 self.preview_items.clear();
                 Task::none()
@@ -474,6 +569,7 @@ impl SkillsManagerApp {
             Message::SelectAgentTab(tab) => {
                 self.agent_tab = tab;
                 self.selected_skill_key = None;
+                self.selected_mcp_key = None;
                 self.batch_selected_paths.clear();
                 self.preview_items.clear();
                 Task::none()
@@ -515,10 +611,12 @@ impl SkillsManagerApp {
             Message::SelectSkill(agent_id, _dir_name, path) => {
                 self.load_skill_preview(&path);
                 self.selected_skill_key = Some((agent_id, path));
+                self.selected_mcp_key = None;
                 Task::none()
             }
             Message::CloseDetail => {
                 self.selected_skill_key = None;
+                self.selected_mcp_key = None;
                 self.preview_items.clear();
                 Task::none()
             }
@@ -992,8 +1090,9 @@ impl SkillsManagerApp {
                 Task::none()
             }
             Message::SaveCustomAgent => {
-                let Some(ActiveModal::CustomAgent(form)) = self.active_modal.clone() else {
-                    return Task::none();
+                let form = match &self.active_modal {
+                    Some(ActiveModal::CustomAgent(f)) => f.clone(),
+                    _ => return Task::none(),
                 };
                 let id = form.id.trim().to_ascii_lowercase();
                 let name = form.name.trim().to_string();
@@ -1056,6 +1155,538 @@ impl SkillsManagerApp {
                 self.nav = MainNav::Matrix;
                 self.trigger_rescan()
             }
+            // === MCP 管理与协议探活 ===
+            Message::ToggleMaskSecrets => {
+                self.settings.mask_secrets = !self.settings.mask_secrets;
+                self.persist_settings();
+                Task::none()
+            }
+            Message::SelectMcp(agent_id, name) => {
+                self.selected_mcp_key = Some((agent_id, name));
+                self.selected_skill_key = None;
+                self.preview_items.clear();
+                Task::none()
+            }
+            Message::ToggleMcp {
+                agent_id,
+                server_name,
+                target_enabled,
+            } => {
+                let Some(agent) = self
+                    .snapshot
+                    .agents
+                    .iter()
+                    .find(|a| a.id == agent_id)
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                match self.engine.toggle_mcp_server(
+                    &self.settings,
+                    &agent,
+                    &self.active_scope,
+                    &server_name,
+                    target_enabled,
+                ) {
+                    Ok(()) => {
+                        let verb = if target_enabled { "已启用 MCP" } else { "已禁用 MCP" };
+                        self.status_banner = Some((format!("{verb}: {server_name}"), false));
+                        self.trigger_rescan()
+                    }
+                    Err(e) => {
+                        self.status_banner = Some((e.to_string(), true));
+                        Task::none()
+                    }
+                }
+            }
+            Message::DeleteMcp {
+                agent_id,
+                server_name,
+            } => {
+                let Some(agent) = self
+                    .snapshot
+                    .agents
+                    .iter()
+                    .find(|a| a.id == agent_id)
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                match self.engine.delete_mcp_server(
+                    &self.settings,
+                    &agent,
+                    &self.active_scope,
+                    &server_name,
+                ) {
+                    Ok(()) => {
+                        self.status_banner =
+                            Some((format!("已删除 MCP（已自动备份原配置）: {server_name}"), false));
+                        self.trigger_rescan()
+                    }
+                    Err(e) => {
+                        self.status_banner = Some((e.to_string(), true));
+                        Task::none()
+                    }
+                }
+            }
+            Message::ProbeMcp(entry) => {
+                let key = (entry.agent_id.clone(), entry.name.clone());
+                self.probing_mcps.insert(key.clone());
+                self.selected_mcp_key = Some(key);
+                self.selected_skill_key = None;
+                Task::perform(
+                    async move { skills_manager_core::mcp::probe_mcp_server(&entry).await },
+                    Message::McpProbeFinished,
+                )
+            }
+            Message::McpProbeFinished(result) => {
+                let key = (result.agent_id.clone(), result.server_name.clone());
+                self.probing_mcps.remove(&key);
+                let msg = if result.ok {
+                    format!(
+                        "探测成功 {}: 发现 {} 个 Tools ({}ms)",
+                        result.server_name,
+                        result.tools.len(),
+                        result.latency_ms
+                    )
+                } else if result.auth_required {
+                    format!("探测 {}: 服务端需要 OAuth / Token 鉴权", result.server_name)
+                } else {
+                    format!(
+                        "探测失败 {}: {}",
+                        result.server_name,
+                        result.error_message.as_deref().unwrap_or("未知错误")
+                    )
+                };
+                let is_err = !result.ok && !result.auth_required;
+                self.probe_results.insert(key, result);
+                self.status_banner = Some((msg, is_err));
+                Task::none()
+            }
+            Message::OpenMcpAddModal(agent_id) => {
+                self.active_modal = Some(ActiveModal::McpEditor(McpEditorModalState {
+                    agent_id,
+                    editing_existing: false,
+                    original_name: None,
+                    existing_extra: BTreeMap::new(),
+                    existing_enabled: true,
+                    existing_stashed: false,
+                    tab: McpEditorTab::Form,
+                    name: String::new(),
+                    transport_kind: McpTransportKind::Stdio,
+                    command: "npx".to_string(),
+                    args: String::new(),
+                    cwd: String::new(),
+                    url: String::new(),
+                    kv_editor: text_editor::Content::new(),
+                    snippet_editor: text_editor::Content::new(),
+                    error: None,
+                }));
+                Task::none()
+            }
+            Message::OpenMcpEditModal(entry) => {
+                let (transport_kind, command, args, cwd, url, kv_lines) = match &entry.transport {
+                    McpTransport::Stdio {
+                        command,
+                        args,
+                        env,
+                        cwd,
+                    } => {
+                        let kv = env
+                            .iter()
+                            .map(|(k, v)| format!("{k}={v}"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        (
+                            McpTransportKind::Stdio,
+                            command.clone(),
+                            args.join(" "),
+                            cwd.clone().unwrap_or_default(),
+                            String::new(),
+                            kv,
+                        )
+                    }
+                    McpTransport::Http { url, headers } => {
+                        let kv = headers
+                            .iter()
+                            .map(|(k, v)| format!("{k}={v}"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        (
+                            McpTransportKind::Http,
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            url.clone(),
+                            kv,
+                        )
+                    }
+                    McpTransport::Sse { url, headers } => {
+                        let kv = headers
+                            .iter()
+                            .map(|(k, v)| format!("{k}={v}"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        (
+                            McpTransportKind::Sse,
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            url.clone(),
+                            kv,
+                        )
+                    }
+                };
+                self.active_modal = Some(ActiveModal::McpEditor(McpEditorModalState {
+                    agent_id: entry.agent_id.clone(),
+                    editing_existing: true,
+                    original_name: Some(entry.name.clone()),
+                    existing_extra: entry.extra_fields,
+                    existing_enabled: entry.enabled,
+                    existing_stashed: entry.disabled_via_stash,
+                    tab: McpEditorTab::Form,
+                    name: entry.name,
+                    transport_kind,
+                    command,
+                    args,
+                    cwd,
+                    url,
+                    kv_editor: text_editor::Content::with_text(&kv_lines),
+                    snippet_editor: text_editor::Content::new(),
+                    error: None,
+                }));
+                Task::none()
+            }
+            Message::McpEditorTabChanged(tab) => {
+                if let Some(ActiveModal::McpEditor(m)) = &mut self.active_modal {
+                    m.tab = tab;
+                    m.error = None;
+                }
+                Task::none()
+            }
+            Message::McpFormNameChanged(v) => {
+                if let Some(ActiveModal::McpEditor(m)) = &mut self.active_modal {
+                    m.name = v;
+                    m.error = None;
+                }
+                Task::none()
+            }
+            Message::McpFormTransportChanged(kind) => {
+                if let Some(ActiveModal::McpEditor(m)) = &mut self.active_modal {
+                    m.transport_kind = kind;
+                    m.error = None;
+                }
+                Task::none()
+            }
+            Message::McpFormCommandChanged(v) => {
+                if let Some(ActiveModal::McpEditor(m)) = &mut self.active_modal {
+                    m.command = v;
+                    m.error = None;
+                }
+                Task::none()
+            }
+            Message::McpFormArgsChanged(v) => {
+                if let Some(ActiveModal::McpEditor(m)) = &mut self.active_modal {
+                    m.args = v;
+                }
+                Task::none()
+            }
+            Message::McpFormCwdChanged(v) => {
+                if let Some(ActiveModal::McpEditor(m)) = &mut self.active_modal {
+                    m.cwd = v;
+                }
+                Task::none()
+            }
+            Message::McpFormUrlChanged(v) => {
+                if let Some(ActiveModal::McpEditor(m)) = &mut self.active_modal {
+                    m.url = v;
+                    m.error = None;
+                }
+                Task::none()
+            }
+            Message::McpFormKvAction(action) => {
+                if let Some(ActiveModal::McpEditor(m)) = &mut self.active_modal {
+                    m.kv_editor.perform(action);
+                }
+                Task::none()
+            }
+            Message::McpSnippetAction(action) => {
+                if let Some(ActiveModal::McpEditor(m)) = &mut self.active_modal {
+                    m.snippet_editor.perform(action);
+                    m.error = None;
+                }
+                Task::none()
+            }
+            Message::SaveMcpForm => {
+                let Some(ActiveModal::McpEditor(m)) = &mut self.active_modal else {
+                    return Task::none();
+                };
+                let name = m.name.trim().to_string();
+                if name.is_empty() {
+                    m.error = Some("服务名称不能为空".to_string());
+                    return Task::none();
+                }
+                let kv = parse_kv_lines(&m.kv_editor.text());
+                let transport = match m.transport_kind {
+                    McpTransportKind::Stdio => {
+                        if m.command.trim().is_empty() {
+                            m.error = Some("stdio 模式必须填写启动命令".to_string());
+                            return Task::none();
+                        }
+                        let args: Vec<String> = m
+                            .args
+                            .split_whitespace()
+                            .map(|s| s.to_string())
+                            .collect();
+                        let cwd = (!m.cwd.trim().is_empty()).then(|| m.cwd.trim().to_string());
+                        McpTransport::Stdio {
+                            command: m.command.trim().to_string(),
+                            args,
+                            env: kv,
+                            cwd,
+                        }
+                    }
+                    McpTransportKind::Http => {
+                        if m.url.trim().is_empty() {
+                            m.error = Some("HTTP 模式必须填写 URL".to_string());
+                            return Task::none();
+                        }
+                        McpTransport::Http {
+                            url: m.url.trim().to_string(),
+                            headers: kv,
+                        }
+                    }
+                    McpTransportKind::Sse => {
+                        if m.url.trim().is_empty() {
+                            m.error = Some("SSE 模式必须填写 URL".to_string());
+                            return Task::none();
+                        }
+                        McpTransport::Sse {
+                            url: m.url.trim().to_string(),
+                            headers: kv,
+                        }
+                    }
+                };
+
+                let Some(agent) = self
+                    .snapshot
+                    .agents
+                    .iter()
+                    .find(|a| a.id == m.agent_id)
+                    .cloned()
+                else {
+                    m.error = Some("未找到目标 Agent".to_string());
+                    return Task::none();
+                };
+
+                // 若改名，先删除旧名条目
+                if let Some(old_name) = &m.original_name {
+                    if old_name != &name {
+                        let _ = self.engine.delete_mcp_server(
+                            &self.settings,
+                            &agent,
+                            &self.active_scope,
+                            old_name,
+                        );
+                    }
+                }
+
+                let entry = McpServerEntry {
+                    name: name.clone(),
+                    agent_id: agent.id.clone(),
+                    scope: self.active_scope.clone(),
+                    transport,
+                    enabled: m.existing_enabled,
+                    disabled_via_stash: m.existing_stashed,
+                    extra_fields: m.existing_extra.clone(),
+                    config_path: agent.mcp_config_path.clone().unwrap_or_default(),
+                };
+
+                match self
+                    .engine
+                    .upsert_mcp_server(&self.settings, &agent, &self.active_scope, entry)
+                {
+                    Ok(()) => {
+                        self.active_modal = None;
+                        self.status_banner = Some((format!("已保存 MCP 服务: {name}"), false));
+                        self.trigger_rescan()
+                    }
+                    Err(e) => {
+                        m.error = Some(e.to_string());
+                        Task::none()
+                    }
+                }
+            }
+            Message::ImportMcpSnippet => {
+                let Some(ActiveModal::McpEditor(m)) = &mut self.active_modal else {
+                    return Task::none();
+                };
+                let snippet = m.snippet_editor.text();
+                let fallback = (!m.name.trim().is_empty()).then_some(m.name.trim());
+                let parsed = match skills_manager_core::mcp::parse_mcp_snippet(&snippet, fallback) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        m.error = Some(e.to_string());
+                        return Task::none();
+                    }
+                };
+                let Some(agent) = self
+                    .snapshot
+                    .agents
+                    .iter()
+                    .find(|a| a.id == m.agent_id)
+                    .cloned()
+                else {
+                    m.error = Some("未找到目标 Agent".to_string());
+                    return Task::none();
+                };
+
+                let mut imported = 0usize;
+                for (name, transport, extra) in parsed {
+                    let entry = McpServerEntry {
+                        name,
+                        agent_id: agent.id.clone(),
+                        scope: self.active_scope.clone(),
+                        transport,
+                        enabled: true,
+                        disabled_via_stash: false,
+                        extra_fields: extra,
+                        config_path: agent.mcp_config_path.clone().unwrap_or_default(),
+                    };
+                    if let Err(e) = self.engine.upsert_mcp_server(
+                        &self.settings,
+                        &agent,
+                        &self.active_scope,
+                        entry,
+                    ) {
+                        m.error = Some(e.to_string());
+                        return Task::none();
+                    }
+                    imported += 1;
+                }
+                self.active_modal = None;
+                self.status_banner = Some((
+                    format!("已成功导入 {} 个 MCP 服务至 {}", imported, agent.name),
+                    false,
+                ));
+                self.trigger_rescan()
+            }
+            Message::OpenCopyMcpModal(source) => {
+                self.active_modal = Some(ActiveModal::CopyMcp(CopyMcpModalState {
+                    source,
+                    target_scope: self.active_scope.clone(),
+                    selected_target_ids: HashSet::new(),
+                    overwrite: true,
+                }));
+                Task::none()
+            }
+            Message::CopyMcpScopeChanged(scope) => {
+                if let Some(ActiveModal::CopyMcp(m)) = &mut self.active_modal {
+                    m.target_scope = scope;
+                    m.selected_target_ids.clear();
+                }
+                Task::none()
+            }
+            Message::CopyMcpToggleTarget(aid) => {
+                if let Some(ActiveModal::CopyMcp(m)) = &mut self.active_modal {
+                    if !m.selected_target_ids.remove(&aid) {
+                        m.selected_target_ids.insert(aid);
+                    }
+                }
+                Task::none()
+            }
+            Message::CopyMcpToggleOverwrite => {
+                if let Some(ActiveModal::CopyMcp(m)) = &mut self.active_modal {
+                    m.overwrite = !m.overwrite;
+                }
+                Task::none()
+            }
+            Message::ExecuteCopyMcpModal => {
+                let Some(ActiveModal::CopyMcp(modal)) = self.active_modal.take() else {
+                    return Task::none();
+                };
+                let target_agents = self
+                    .engine
+                    .discover_agents(&modal.target_scope, &self.settings);
+                let mut copied = 0usize;
+                let mut skipped = 0usize;
+                let mut first_err: Option<String> = None;
+
+                for tid in &modal.selected_target_ids {
+                    if let Some(target_agent) = target_agents.iter().find(|a| &a.id == tid) {
+                        match self.engine.copy_mcp_to_agent(
+                            &self.settings,
+                            &modal.source,
+                            target_agent,
+                            &modal.target_scope,
+                            modal.overwrite,
+                        ) {
+                            Ok(true) => copied += 1,
+                            Ok(false) => skipped += 1,
+                            Err(e) => {
+                                if first_err.is_none() {
+                                    first_err = Some(e.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                let is_err = first_err.is_some();
+                let mut summary = format!("MCP '{}' 已复制转译 {} 处", modal.source.name, copied);
+                if skipped > 0 {
+                    summary.push_str(&format!(" · 跳过 {skipped}"));
+                }
+                if let Some(err) = first_err {
+                    summary.push_str(&format!(" · 错误: {err}"));
+                }
+                self.status_banner = Some((summary, is_err));
+                self.trigger_rescan()
+            }
+            Message::MatrixQuickCopyMcp {
+                source,
+                target_agent_id,
+            } => {
+                let Some(target_agent) = self
+                    .snapshot
+                    .agents
+                    .iter()
+                    .find(|a| a.id == target_agent_id)
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                match self.engine.copy_mcp_to_agent(
+                    &self.settings,
+                    &source,
+                    &target_agent,
+                    &self.active_scope,
+                    false,
+                ) {
+                    Ok(true) => {
+                        self.status_banner = Some((
+                            format!(
+                                "已将 MCP '{}' 自动转译并安装至 {} ({})",
+                                source.name,
+                                target_agent.name,
+                                target_agent.mcp_format.label()
+                            ),
+                            false,
+                        ));
+                        self.trigger_rescan()
+                    }
+                    Ok(false) => {
+                        self.status_banner = Some((
+                            format!("{} 已存在同名 MCP '{}'", target_agent.name, source.name),
+                            false,
+                        ));
+                        Task::none()
+                    }
+                    Err(e) => {
+                        self.status_banner = Some((e.to_string(), true));
+                        Task::none()
+                    }
+                }
+            }
         }
     }
 
@@ -1074,6 +1705,8 @@ impl SkillsManagerApp {
             Some(ActiveModal::InstallSkill(modal)) => {
                 modals::view_install_modal(self, tokens, s, modal)
             }
+            Some(ActiveModal::McpEditor(modal)) => mcp::view_mcp_editor_modal(tokens, s, modal),
+            Some(ActiveModal::CopyMcp(modal)) => mcp::view_copy_mcp_modal(self, tokens, s, modal),
             None => self.view_main_area(tokens, s),
         };
 
@@ -1084,6 +1717,8 @@ impl SkillsManagerApp {
         if self.active_modal.is_none() {
             if let Some(detail) = self.view_detail_drawer(tokens, s) {
                 layout = layout.push(detail);
+            } else if let Some(mcp_detail) = mcp::view_mcp_detail_drawer(self, tokens, s) {
+                layout = layout.push(mcp_detail);
             }
         }
 
@@ -1176,6 +1811,12 @@ impl SkillsManagerApp {
                     .iter()
                     .filter(|sk| sk.agent_id == agent.id)
                     .count();
+                let mcp_count = self
+                    .snapshot
+                    .mcp_servers
+                    .iter()
+                    .filter(|m| m.agent_id == agent.id)
+                    .count();
                 let active = matches!(&self.nav, MainNav::Agent(id) if id == &agent.id);
 
                 let tag_badge =
@@ -1210,15 +1851,16 @@ impl SkillsManagerApp {
                 .spacing(8)
                 .align_y(Alignment::Center);
 
-                if skill_count > 0 {
+                if skill_count > 0 || mcp_count > 0 {
+                    let count_str = if mcp_count > 0 {
+                        format!("{skill_count}·{mcp_count}M")
+                    } else {
+                        skill_count.to_string()
+                    };
                     label_row = label_row.push(
-                        container(
-                            text(skill_count.to_string())
-                                .size(11)
-                                .color(tokens.text_secondary),
-                        )
-                        .padding([1, 6])
-                        .style(badge_style(tokens.bg_elevated, tokens.border)),
+                        container(text(count_str).size(10).color(tokens.text_secondary))
+                            .padding([1, 5])
+                            .style(badge_style(tokens.bg_elevated, tokens.border)),
                     );
                 }
 
@@ -1427,6 +2069,10 @@ impl SkillsManagerApp {
                             .color(tokens.text_muted),
                     );
 
+                    let search_ph = match self.agent_tab {
+                        AgentTab::Skills => s.search_placeholder,
+                        AgentTab::Mcp => s.mcp_search_placeholder,
+                    };
                     let tabs_row = row![
                         button(text(s.tab_skills).size(13))
                             .padding([6, 14])
@@ -1437,7 +2083,7 @@ impl SkillsManagerApp {
                             .style(subtle_button_style(tokens, self.agent_tab == AgentTab::Mcp))
                             .on_press(Message::SelectAgentTab(AgentTab::Mcp)),
                         Space::with_width(Length::Fixed(12.0)),
-                        text_input(s.search_placeholder, &self.search_query)
+                        text_input(search_ph, &self.search_query)
                             .on_input(Message::SearchChanged)
                             .padding(6)
                             .size(13)
@@ -1511,16 +2157,7 @@ impl SkillsManagerApp {
                             root = root.push(self.view_agent_skills_list(tokens, s, &agent.id));
                         }
                         AgentTab::Mcp => {
-                            root = root.push(
-                                container(
-                                    text(s.mcp_coming_soon)
-                                        .size(14)
-                                        .color(tokens.text_secondary),
-                                )
-                                .padding(20)
-                                .width(Length::Fill)
-                                .style(surface_card_style(tokens, false)),
-                            );
+                            root = root.push(mcp::view_agent_mcp_panel(self, tokens, s, agent));
                         }
                     }
                 }
@@ -1822,4 +2459,21 @@ impl SkillsManagerApp {
                 .into(),
         )
     }
+}
+
+fn parse_kv_lines(raw: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let key = k.trim();
+            if !key.is_empty() {
+                map.insert(key.to_string(), v.trim().to_string());
+            }
+        }
+    }
+    map
 }
