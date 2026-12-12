@@ -1,12 +1,14 @@
 use crate::app::{Message, SkillsManagerApp};
 use crate::i18n::Strings;
+use crate::icons::{agent_brand_badge, empty_hub_illustration, ui_icon, UiIcon};
 use crate::theme::{
-    badge_style, danger_button_style, primary_button_style, subtle_button_style,
-    surface_card_style, UiTokens,
+    danger_button_style, hero_panel_style, pill_badge_style, primary_button_style,
+    recessed_track_style, segmented_button_style, subtle_button_style, surface_card_style,
+    thin_scrollable_style, UiTokens,
 };
 use chrono::Local;
-use iced::widget::{button, column, container, horizontal_rule, row, scrollable, text, Space};
-use iced::{Alignment, Element, Length};
+use iced::widget::{button, column, container, row, scrollable, text, Space};
+use iced::{Alignment, Color, Element, Length};
 use skills_manager_core::BackupKind;
 
 /// 滚动快照备份与一键回滚中心视图
@@ -16,69 +18,122 @@ pub fn view_backups<'a>(
     s: Strings,
 ) -> Element<'a, Message> {
     let watcher_badge = if app.watcher_enabled {
-        container(text(s.watcher_active).size(11).color(tokens.success))
-            .padding([3, 8])
-            .style(badge_style(tokens.success_soft, tokens.success))
+        container(
+            row![
+                ui_icon(UiIcon::Shield, 12.0, tokens.success),
+                text(s.watcher_active.trim_start_matches("● "))
+                    .size(11)
+                    .color(tokens.success),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([4, 10])
+        .style(pill_badge_style(tokens.success_soft, tokens.success))
     } else {
-        container(text(s.watcher_paused).size(11).color(tokens.text_muted))
-            .padding([3, 8])
-            .style(badge_style(tokens.bg_elevated, tokens.border))
+        container(
+            row![
+                ui_icon(UiIcon::Shield, 12.0, tokens.text_muted),
+                text(s.watcher_paused.trim_start_matches("○ "))
+                    .size(11)
+                    .color(tokens.text_muted),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([4, 10])
+        .style(pill_badge_style(tokens.bg_elevated, tokens.border))
     };
 
-    let header = row![
-        column![
-            text(s.nav_backups).size(20).color(tokens.text_primary),
-            text(s.backups_subtitle).size(12).color(tokens.text_muted),
-        ]
-        .spacing(4),
-        Space::with_width(Length::Fill),
-        watcher_badge,
-        button(text(s.btn_toggle_watcher).size(12))
-            .padding([6, 10])
-            .style(subtle_button_style(tokens, app.watcher_enabled))
-            .on_press(Message::ToggleWatcher),
-        button(text(s.btn_open_backups_dir).size(12))
-            .padding([6, 10])
+    let header = container(
+        row![
+            column![
+                text(s.nav_backups).size(22).color(tokens.text_primary),
+                text(s.backups_subtitle).size(12).color(tokens.text_muted),
+            ]
+            .spacing(5),
+            Space::with_width(Length::Fill),
+            watcher_badge,
+            button(text(s.btn_toggle_watcher).size(12))
+                .padding([7, 11])
+                .style(subtle_button_style(tokens, app.watcher_enabled))
+                .on_press(Message::ToggleWatcher),
+            button(
+                row![
+                    ui_icon(UiIcon::External, 13.0, tokens.text_secondary),
+                    text(s.btn_open_backups_dir).size(12),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([7, 11])
             .style(subtle_button_style(tokens, false))
             .on_press(Message::OpenPath(app.engine.paths.backups_dir())),
-        button(text(s.refresh).size(12))
-            .padding([6, 10])
-            .style(subtle_button_style(tokens, false))
-            .on_press(Message::ReloadBackups),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
+            button(ui_icon(UiIcon::Refresh, 14.0, tokens.text_secondary))
+                .padding([7, 9])
+                .style(subtle_button_style(tokens, false))
+                .on_press(Message::ReloadBackups),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([14, 18])
+    .width(Length::Fill)
+    .style(hero_panel_style(tokens));
+
+    let retention_seg = container(
+        row![
+            button(text("10").size(11))
+                .padding([4, 12])
+                .style(segmented_button_style(tokens, app.settings.max_backups == 10))
+                .on_press(Message::SetMaxBackups(10)),
+            button(text("20").size(11))
+                .padding([4, 12])
+                .style(segmented_button_style(tokens, app.settings.max_backups == 20))
+                .on_press(Message::SetMaxBackups(20)),
+            button(text("50").size(11))
+                .padding([4, 12])
+                .style(segmented_button_style(tokens, app.settings.max_backups == 50))
+                .on_press(Message::SetMaxBackups(50)),
+        ]
+        .spacing(3),
+    )
+    .padding(3)
+    .style(recessed_track_style(tokens));
 
     let retention_bar = row![
         text(s.backups_retention_label)
             .size(12)
             .color(tokens.text_secondary),
-        button(text("10").size(11))
-            .padding([4, 10])
-            .style(subtle_button_style(tokens, app.settings.max_backups == 10))
-            .on_press(Message::SetMaxBackups(10)),
-        button(text("20").size(11))
-            .padding([4, 10])
-            .style(subtle_button_style(tokens, app.settings.max_backups == 20))
-            .on_press(Message::SetMaxBackups(20)),
-        button(text("50").size(11))
-            .padding([4, 10])
-            .style(subtle_button_style(tokens, app.settings.max_backups == 50))
-            .on_press(Message::SetMaxBackups(50)),
+        retention_seg,
         Space::with_width(Length::Fill),
         text(format!("{} {}", app.backups.len(), s.backups_count_suffix))
             .size(12)
             .color(tokens.text_muted),
     ]
-    .spacing(8)
+    .spacing(10)
     .align_y(Alignment::Center);
 
+    let btn_fg = if tokens.is_dark {
+        Color::from_rgb8(9, 14, 24)
+    } else {
+        Color::WHITE
+    };
+
     let body: Element<'a, Message> = if app.backups.is_empty() {
-        container(text(s.backups_empty).size(14).color(tokens.text_muted))
-            .padding(24)
-            .width(Length::Fill)
-            .style(surface_card_style(tokens, false))
-            .into()
+        container(
+            column![
+                empty_hub_illustration(280.0),
+                text(s.backups_empty).size(14).color(tokens.text_secondary),
+            ]
+            .spacing(14)
+            .align_x(Alignment::Center),
+        )
+        .padding(32)
+        .width(Length::Fill)
+        .center_x(Length::Fill)
+        .style(surface_card_style(tokens, false))
+        .into()
     } else {
         let mut list = column![].spacing(8);
         for bk in &app.backups {
@@ -92,39 +147,49 @@ pub fn view_backups<'a>(
                 .format("%Y-%m-%d %H:%M:%S")
                 .to_string();
 
-            let info = column![
-                row![
-                    container(text(kind_lbl).size(10).color(kind_fg))
-                        .padding([2, 6])
-                        .style(badge_style(kind_bg, kind_fg)),
-                    container(text(&bk.agent_id).size(10).color(tokens.text_secondary))
-                        .padding([2, 6])
-                        .style(badge_style(tokens.bg_elevated, tokens.border)),
-                    text(&bk.description).size(13).color(tokens.text_primary),
+            let info = row![
+                agent_brand_badge(&bk.agent_id, tokens, 34.0, false),
+                column![
+                    row![
+                        container(text(kind_lbl).size(10).color(kind_fg))
+                            .padding([2, 7])
+                            .style(pill_badge_style(kind_bg, kind_fg)),
+                        text(&bk.description).size(13).color(tokens.text_primary),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    text(format!(
+                        "{local_time}   ·   {}",
+                        bk.original_path.display()
+                    ))
+                    .size(11)
+                    .color(tokens.text_muted),
                 ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-                text(format!(
-                    "{local_time}   ·   {}",
-                    bk.original_path.display()
-                ))
-                .size(11)
-                .color(tokens.text_muted),
+                .spacing(4)
+                .width(Length::Fill),
             ]
-            .spacing(4)
+            .spacing(12)
+            .align_y(Alignment::Center)
             .width(Length::Fill);
 
             let actions = row![
-                button(text(s.btn_restore_backup).size(11))
-                    .padding([5, 10])
-                    .style(primary_button_style(tokens))
-                    .on_press(Message::RestoreBackup(bk.id.clone())),
-                button(text(s.detail_open_dir).size(11))
-                    .padding([5, 9])
+                button(
+                    row![
+                        ui_icon(UiIcon::History, 12.0, btn_fg),
+                        text(s.btn_restore_backup).size(11),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .padding([6, 11])
+                .style(primary_button_style(tokens))
+                .on_press(Message::RestoreBackup(bk.id.clone())),
+                button(ui_icon(UiIcon::External, 13.0, tokens.text_secondary))
+                    .padding([6, 8])
                     .style(subtle_button_style(tokens, false))
                     .on_press(Message::OpenPath(bk.backup_path.clone())),
-                button(text(s.btn_delete).size(11))
-                    .padding([5, 9])
+                button(ui_icon(UiIcon::Trash, 13.0, tokens.danger))
+                    .padding([6, 8])
                     .style(danger_button_style(tokens))
                     .on_press(Message::DeleteBackup(bk.id.clone())),
             ]
@@ -133,16 +198,19 @@ pub fn view_backups<'a>(
 
             list = list.push(
                 container(row![info, actions].spacing(10).align_y(Alignment::Center))
-                    .padding([10, 14])
+                    .padding([12, 16])
                     .width(Length::Fill)
                     .style(surface_card_style(tokens, false)),
             );
         }
-        scrollable(list).height(Length::Fill).into()
+        scrollable(list)
+            .style(thin_scrollable_style(tokens))
+            .height(Length::Fill)
+            .into()
     };
 
-    column![header, horizontal_rule(1), retention_bar, body]
-        .spacing(10)
+    column![header, retention_bar, body]
+        .spacing(12)
         .height(Length::Fill)
         .into()
 }
