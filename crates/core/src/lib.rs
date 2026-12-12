@@ -1,12 +1,17 @@
 pub mod adapters;
 pub mod error;
 pub mod model;
+pub mod safety;
 pub mod skills;
 pub mod store;
 
 pub use adapters::EnvPaths;
 pub use error::{CoreError, Result};
 pub use model::*;
+pub use safety::BackupManager;
+pub use skills::{
+    ConflictResolution, CopyOutcome, SkillCandidate, StagedSkillBundle,
+};
 pub use store::AppPaths;
 
 use std::collections::HashMap;
@@ -78,6 +83,74 @@ impl CoreEngine {
             .into_iter()
             .map(|(k, v)| (k, v.has_conflict()))
             .collect()
+    }
+
+    pub fn toggle_skill(&self, skill: &SkillEntry, target_enabled: bool) -> Result<std::path::PathBuf> {
+        skills::toggle_skill(&self.paths, skill, target_enabled)
+    }
+
+    pub fn delete_skill(&self, skill: &SkillEntry, permanent: bool) -> Result<()> {
+        skills::delete_skill(skill, permanent)
+    }
+
+    pub fn copy_skill_to_agent(
+        &self,
+        settings: &AppSettings,
+        source_skill: &SkillEntry,
+        target_agent: &AgentProfile,
+        target_scope: &Scope,
+        resolution: Option<ConflictResolution>,
+    ) -> Result<CopyOutcome> {
+        skills::copy_skill_to_agent(
+            &self.paths,
+            settings.max_backups,
+            source_skill,
+            target_agent,
+            target_scope,
+            resolution,
+        )
+    }
+
+    pub fn copy_skill_dir_to_agent(
+        &self,
+        settings: &AppSettings,
+        source_dir: &std::path::Path,
+        dir_name: &str,
+        target_agent: &AgentProfile,
+        target_scope: &Scope,
+        resolution: Option<ConflictResolution>,
+    ) -> Result<CopyOutcome> {
+        skills::copy_skill_dir_to_agent(
+            &self.paths,
+            settings.max_backups,
+            source_dir,
+            dir_name,
+            target_agent,
+            target_scope,
+            resolution,
+        )
+    }
+
+    pub fn create_skill_template(
+        &self,
+        target_agent: &AgentProfile,
+        dir_name: &str,
+        display_name: &str,
+        description: &str,
+    ) -> Result<std::path::PathBuf> {
+        skills::create_skill_template(target_agent, dir_name, display_name, description)
+    }
+
+    pub fn list_backups(&self) -> Result<Vec<BackupEntry>> {
+        BackupManager::list_backups(&self.paths)
+    }
+
+    pub fn restore_backup(&self, settings: &AppSettings, backup_id: &str) -> Result<BackupEntry> {
+        BackupManager::restore_backup(&self.paths, settings.max_backups, backup_id)
+    }
+
+    pub fn delete_backup(&self, backup_id: &str) -> Result<()> {
+        BackupManager::delete_backup(&self.paths, backup_id)
     }
 }
 
