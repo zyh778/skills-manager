@@ -1,0 +1,19 @@
+[package]
+name = "skills-manager"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "skills-manager"
+path = "src/main.rs"
+
+[dependencies]
+skills-manager-core = { path = "../core" }
+iced.workspace = true
+tokio.workspace = true
+rfd.workspace = true
+open.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
