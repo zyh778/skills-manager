@@ -52,17 +52,25 @@ impl CoreEngine {
         adapters::discover_agents(&self.env, scope, &settings.custom_agents)
     }
 
-    /// 扫描指定作用域的完整工作区快照（按 Agent 并行扫描 Skills + MCP）
+    /// 仅返回当前设备上实际已安装/存在的 Agent
+    pub fn discover_detected_agents(
+        &self,
+        scope: &Scope,
+        settings: &AppSettings,
+    ) -> Vec<AgentProfile> {
+        self.discover_agents(scope, settings)
+            .into_iter()
+            .filter(|a| a.detected)
+            .collect()
+    }
+
+    /// 扫描指定作用域的完整工作区快照（仅扫描并保留本机已检测到的 Agent）
     pub fn scan_workspace(&self, scope: &Scope, settings: &AppSettings) -> WorkspaceSnapshot {
-        let agents = self.discover_agents(scope, settings);
-        let active_agents: Vec<&AgentProfile> = agents
-            .iter()
-            .filter(|a| a.detected || settings.show_uninstalled_agents)
-            .collect();
+        let agents = self.discover_detected_agents(scope, settings);
 
         let per_agent_results: Vec<(Vec<SkillEntry>, Vec<McpServerEntry>, Option<String>)> =
             std::thread::scope(|s| {
-                let handles: Vec<_> = active_agents
+                let handles: Vec<_> = agents
                     .iter()
                     .map(|agent| {
                         let paths = &self.paths;

@@ -1,5 +1,6 @@
 use crate::error::{CoreError, Result};
 use crate::skills::scanner::{compute_skill_dir_stats, parse_skill_markdown};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,7 @@ pub struct SkillCandidate {
     pub display_name: String,
     pub description: String,
     pub source_dir: PathBuf,
+    pub rel_path: String,
     pub file_count: usize,
 }
 
@@ -36,7 +38,10 @@ pub struct ParsedGitSpec {
 
 /// 解析 owner/repo、GitHub tree 链接或通用 Git URL
 pub fn parse_git_spec(raw: &str) -> Result<ParsedGitSpec> {
-    let input = raw.trim().trim_end_matches('/');
+    let trimmed = raw.trim();
+    let without_frag = trimmed.split('#').next().unwrap_or(trimmed);
+    let without_query = without_frag.split('?').next().unwrap_or(without_frag);
+    let input = without_query.trim().trim_end_matches('/');
     if input.is_empty() {
         return Err(CoreError::InvalidInput("Git 地址不能为空".to_string()));
     }
@@ -102,24 +107,34 @@ pub fn parse_git_spec(raw: &str) -> Result<ParsedGitSpec> {
     })
 }
 
-/// 在任意目录树中发现所有包含 SKILL.md 的候选目录
+/// 在任意目录树中发现所有包含 SKILL.md 的候选目录（自动去重）
 pub fn discover_skill_candidates_in_dir(root: &Path) -> Result<Vec<SkillCandidate>> {
+    discover_skill_candidates_in_dir_with_root_name(root, None)
+}
+
+fn discover_skill_candidates_in_dir_with_root_name(
+    root: &Path,
+    root_name_override: Option<&str>,
+) -> Result<Vec<SkillCandidate>> {
     if !root.is_dir() {
         return Err(CoreError::InvalidInput(format!(
             "扫描路径不存在或不是目录: {}",
             root.display()
         )));
     }
-    let mut candidates = Vec::new();
+    let mut raw_found: Vec<(SkillCandidate, String)> = Vec::new();
     for entry in WalkDir::new(root)
         .max_depth(6)
         .follow_links(false)
         .into_iter()
         .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
             let name = e.file_name().to_string_lossy();
             !matches!(
                 name.as_ref(),
-                ".git" | "node_modules" | "target" | "__pycache__"
+                ".git" | "node_modules" | "target" | "__pycache__" | ".venv" | "venv"
             )
         })
     {
@@ -130,28 +145,119 @@ pub fn discover_skill_candidates_in_dir(root: &Path) -> Result<Vec<SkillCandidat
         let Some(skill_dir) = entry.path().parent() else {
             continue;
         };
-        let dir_name = skill_dir
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "skill".to_string());
+        let is_root = skill_dir == root;
+        let dir_name = if is_root {
+            root_name_override
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    skill_dir
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                })
+                .unwrap_or_else(|| "skill".to_string())
+        } else {
+            skill_dir
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "skill".to_string())
+        };
+        let rel_path = skill_dir
+            .strip_prefix(root)
+            .ok()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| ".".to_string());
         let md = fs::read_to_string(entry.path()).unwrap_or_default();
         let (display_name, description) = parse_skill_markdown(&md, &dir_name);
-        let (_, file_count, _) =
+        let (content_hash, file_count, _) =
             compute_skill_dir_stats(skill_dir).unwrap_or_else(|_| (String::new(), 1, 0));
-        candidates.push(SkillCandidate {
-            dir_name,
-            display_name,
-            description,
-            source_dir: skill_dir.to_path_buf(),
-            file_count,
-        });
+        raw_found.push((
+            SkillCandidate {
+                dir_name,
+                display_name,
+                description,
+                source_dir: skill_dir.to_path_buf(),
+                rel_path,
+                file_count,
+            },
+            content_hash,
+        ));
     }
+    let mut candidates = dedupe_candidates(root, raw_found);
     candidates.sort_by(|a, b| {
         a.dir_name
             .to_ascii_lowercase()
             .cmp(&b.dir_name.to_ascii_lowercase())
     });
     Ok(candidates)
+}
+
+/// 候选项去重：
+/// 1. 丢弃嵌套在任意 Skill 目录内部的子 SKILL.md（扫描根本身除外）；
+/// 2. 同名目录只保留一份（多 Agent 仓库常在 .claude/.cursor/.agents/dist 等目录各放一份副本），
+///    优先非隐藏路径、其次层级更浅、最后按路径字典序，保证结果确定；
+/// 3. 内容 SHA-256 完全相同的副本同样去重，防止根包装目录与子目录重复展示。
+fn dedupe_candidates(
+    root: &Path,
+    found: Vec<(SkillCandidate, String)>,
+) -> Vec<SkillCandidate> {
+    let rel_of = |c: &SkillCandidate| -> PathBuf {
+        c.source_dir
+            .strip_prefix(root)
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|_| c.source_dir.clone())
+    };
+    let rank = |c: &SkillCandidate| -> (usize, usize, String) {
+        let rel = rel_of(c);
+        let hidden = rel
+            .components()
+            .filter(|comp| comp.as_os_str().to_string_lossy().starts_with('.'))
+            .count();
+        let depth = rel.components().count();
+        (hidden, depth, rel.to_string_lossy().replace('\\', "/"))
+    };
+
+    let mut ordered = found;
+    ordered.sort_by(|(a, _), (b, _)| rank(a).cmp(&rank(b)));
+
+    let mut outer_dirs: Vec<PathBuf> = Vec::new();
+    let mut best_by_name: HashMap<String, SkillCandidate> = HashMap::new();
+    let mut seen_hashes: HashSet<String> = HashSet::new();
+
+    for (cand, hash) in ordered {
+        let nested = outer_dirs
+            .iter()
+            .any(|outer| cand.source_dir != *outer && cand.source_dir.starts_with(outer));
+        if nested {
+            continue;
+        }
+        // 无论是否因同名被去重，都先记录为外层 Skill 目录，避免其内部的示例/模板子 SKILL.md 泄漏出来
+        if cand.source_dir != root {
+            outer_dirs.push(cand.source_dir.clone());
+        }
+        let key = cand.dir_name.to_ascii_lowercase();
+        if best_by_name.contains_key(&key) {
+            continue;
+        }
+        if !hash.is_empty() && !seen_hashes.insert(hash) {
+            continue;
+        }
+        best_by_name.insert(key, cand);
+    }
+    best_by_name.into_values().collect()
+}
+
+/// 从 clone URL 推断仓库名（用于仓库根目录本身就是 Skill 的情况）
+fn repo_name_from_spec(spec: &ParsedGitSpec) -> Option<String> {
+    if let Some((_, repo)) = &spec.github_owner_repo {
+        return Some(repo.clone());
+    }
+    spec.clone_url
+        .trim_end_matches('/')
+        .rsplit(['/', ':'])
+        .next()
+        .map(|s| s.trim_end_matches(".git").to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// 安全解压 ZIP / .skill 归档（防护 Zip Slip 路径穿越）
@@ -323,7 +429,13 @@ pub async fn fetch_git_source(raw_input: &str) -> Result<StagedSkillBundle> {
         None => scan_base,
     };
 
-    let candidates = discover_skill_candidates_in_dir(&effective_root)?;
+    let root_name_override = if spec.subpath.is_none() {
+        repo_name_from_spec(&spec)
+    } else {
+        None
+    };
+    let candidates =
+        discover_skill_candidates_in_dir_with_root_name(&effective_root, root_name_override.as_deref())?;
     if candidates.is_empty() {
         return Err(CoreError::InvalidInput(format!(
             "仓库中未发现任何包含 SKILL.md 的 Skill 目录 ({raw_input})"
@@ -384,5 +496,46 @@ mod tests {
         assert_eq!(bundle.candidates.len(), 2);
         assert_eq!(bundle.candidates[0].dir_name, "bar");
         assert_eq!(bundle.candidates[1].dir_name, "foo");
+    }
+
+    #[test]
+    fn dedupes_per_agent_copies_and_nested_skill_dirs() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let write = |rel: &str, body: &str| {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, body).unwrap();
+        };
+        let md = "---\nname: impeccable\ndescription: polish UI\n---\n";
+        write(".claude/skills/impeccable/SKILL.md", md);
+        write(".cursor/skills/impeccable/SKILL.md", md);
+        write(".agents/skills/impeccable/SKILL.md", md);
+        write("plugin/skills/impeccable/SKILL.md", md);
+        write("source/skills/impeccable/SKILL.md", md);
+        write("source/skills/impeccable/examples/inner/SKILL.md", "# Inner\n");
+        write("source/skills/other/SKILL.md", "# Other\n");
+
+        let found = discover_skill_candidates_in_dir(root).unwrap();
+        let names: Vec<&str> = found.iter().map(|c| c.dir_name.as_str()).collect();
+        assert_eq!(names, vec!["impeccable", "other"]);
+        let imp = &found[0];
+        assert!(imp.source_dir.ends_with("plugin/skills/impeccable"));
+
+        // 仓库根目录与子目录同名时同样只保留一份
+        write("SKILL.md", md);
+        let found_with_root =
+            discover_skill_candidates_in_dir_with_root_name(root, Some("impeccable")).unwrap();
+        let names2: Vec<&str> = found_with_root
+            .iter()
+            .map(|c| c.dir_name.as_str())
+            .collect();
+        assert_eq!(names2, vec!["impeccable", "other"]);
+
+        // URL query/fragment 自动清理
+        let parsed =
+            parse_git_spec("https://github.com/pbakaus/impeccable?tab=readme-ov-file#install")
+                .unwrap();
+        assert_eq!(parsed.clone_url, "https://github.com/pbakaus/impeccable.git");
     }
 }

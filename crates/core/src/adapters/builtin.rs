@@ -33,10 +33,7 @@ impl EnvPaths {
     }
 }
 
-fn command_in_path(cmd: &str) -> bool {
-    let Some(path_var) = std::env::var_os("PATH") else {
-        return false;
-    };
+fn command_in_path(env: &EnvPaths, cmd: &str) -> bool {
     let candidates: Vec<String> = if cfg!(windows) {
         vec![
             format!("{cmd}.exe"),
@@ -48,11 +45,104 @@ fn command_in_path(cmd: &str) -> bool {
         vec![cmd.to_string()]
     };
 
-    for dir in std::env::split_paths(&path_var) {
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for cand in &candidates {
+                if dir.join(cand).is_file() {
+                    return true;
+                }
+            }
+        }
+    }
+
+    // 补充常见用户级 CLI 安装目录（避免非登录 Shell 未注入 PATH 时漏检）
+    let mut extra_dirs = vec![
+        env.home.join(".local").join("bin"),
+        env.home.join(".cargo").join("bin"),
+        env.home.join(".bun").join("bin"),
+    ];
+    if cfg!(windows) {
+        extra_dirs.push(env.config.join("npm"));
+    } else {
+        extra_dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        extra_dirs.push(PathBuf::from("/usr/local/bin"));
+    }
+    for dir in extra_dirs {
         for cand in &candidates {
             if dir.join(cand).is_file() {
                 return true;
             }
+        }
+    }
+    false
+}
+
+fn has_desktop_app(env: &EnvPaths, win_rel_exes: &[&str], mac_apps: &[&str]) -> bool {
+    if cfg!(windows) {
+        let mut roots = vec![
+            env.data_local.join("Programs"),
+            env.data_local.clone(),
+        ];
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            roots.push(PathBuf::from(pf));
+        }
+        if let Some(pf86) = std::env::var_os("ProgramFiles(x86)") {
+            roots.push(PathBuf::from(pf86));
+        }
+        for root in roots {
+            for rel in win_rel_exes {
+                if root.join(rel).is_file() {
+                    return true;
+                }
+            }
+        }
+        false
+    } else if cfg!(target_os = "macos") {
+        let roots = [PathBuf::from("/Applications"), env.home.join("Applications")];
+        for root in roots {
+            for app in mac_apps {
+                if root.join(app).exists() {
+                    return true;
+                }
+            }
+        }
+        false
+    } else {
+        false
+    }
+}
+
+fn has_msix_package(env: &EnvPaths, prefix: &str) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let packages_dir = env.data_local.join("Packages");
+    let Ok(rd) = std::fs::read_dir(packages_dir) else {
+        return false;
+    };
+    let lower_prefix = prefix.to_ascii_lowercase();
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.starts_with(&lower_prefix) && entry.path().is_dir() {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_vscode_extension(env: &EnvPaths, id_prefixes: &[&str]) -> bool {
+    let ext_dir = env.home.join(".vscode").join("extensions");
+    let Ok(rd) = std::fs::read_dir(ext_dir) else {
+        return false;
+    };
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if id_prefixes
+            .iter()
+            .any(|p| name.starts_with(&p.to_ascii_lowercase()))
+            && entry.path().is_dir()
+        {
+            return true;
         }
     }
     false
@@ -84,7 +174,11 @@ fn builtin_global_agents(env: &EnvPaths) -> Vec<AgentProfile> {
     let h = &env.home;
     let c = &env.config;
     let l = &env.data_local;
-    let check_bin = |name: &str| env.probe_path_bins && command_in_path(name);
+    let live = env.probe_path_bins;
+    let check_bin = |name: &str| live && command_in_path(env, name);
+    let check_app = |win_exes: &[&str], mac_apps: &[&str]| live && has_desktop_app(env, win_exes, mac_apps);
+    let check_msix = |prefix: &str| live && has_msix_package(env, prefix);
+    let check_vscode_ext = |prefixes: &[&str]| live && has_vscode_extension(env, prefixes);
 
     let opencode_dot = h.join(".config").join("opencode");
     let opencode_base = if opencode_dot.exists() || !c.join("opencode").exists() {
@@ -101,46 +195,76 @@ fn builtin_global_agents(env: &EnvPaths) -> Vec<AgentProfile> {
         .join("settings")
         .join("cline_mcp_settings.json");
 
+    let claude_desktop_cfg = {
+        let roaming = c.join("Claude").join("claude_desktop_config.json");
+        let local = l.join("Claude").join("claude_desktop_config.json");
+        if roaming.exists() || !local.exists() {
+            roaming
+        } else {
+            local
+        }
+    };
+
     vec![
         AgentProfile {
             id: "claude-code".into(),
             name: "Claude Code".into(),
             short_tag: "CC".into(),
             builtin: true,
-            detected: any_exists(&[h.join(".claude"), h.join(".claude.json")])
-                || check_bin("claude"),
+            detected: if live {
+                check_bin("claude")
+                    || h.join(".claude").join("local").join("claude").is_file()
+                    || h.join(".claude").join("local").join("claude.exe").is_file()
+            } else {
+                any_exists(&[h.join(".claude"), h.join(".claude.json")])
+            },
             primary_skills_dir: Some(h.join(".claude").join("skills")),
             skills_dirs: vec![h.join(".claude").join("skills")],
             plugin_dirs: vec![h.join(".claude").join("plugins")],
             mcp_config_path: Some(h.join(".claude.json")),
             mcp_format: McpFormat::JsonMcpServers,
             mcp_toggle: McpToggleCapability::ManagedStash,
-            detect_hint: "~/.claude".into(),
+            detect_hint: "claude CLI / ~/.claude".into(),
         },
         AgentProfile {
             id: "codex".into(),
             name: "OpenAI Codex".into(),
             short_tag: "CX".into(),
             builtin: true,
-            detected: any_exists(&[h.join(".codex")]) || check_bin("codex"),
+            detected: if live {
+                check_bin("codex")
+                    || check_msix("OpenAI.Codex_")
+                    || check_app(&["Codex\\Codex.exe"], &["Codex.app"])
+            } else {
+                any_exists(&[h.join(".codex")])
+            },
             primary_skills_dir: Some(h.join(".codex").join("skills")),
             skills_dirs: vec![h.join(".codex").join("skills")],
             plugin_dirs: vec![],
             mcp_config_path: Some(h.join(".codex").join("config.toml")),
             mcp_format: McpFormat::TomlMcpServers,
             mcp_toggle: McpToggleCapability::NativeEnabled,
-            detect_hint: "~/.codex".into(),
+            detect_hint: "codex / ~/.codex".into(),
         },
         AgentProfile {
             id: "antigravity".into(),
             name: "Antigravity".into(),
             short_tag: "AG".into(),
             builtin: true,
-            detected: any_exists(&[
-                h.join(".gemini").join("antigravity"),
-                h.join(".antigravity"),
-                c.join("Antigravity"),
-            ]),
+            detected: if live {
+                check_bin("antigravity")
+                    || check_bin("agy")
+                    || check_app(
+                        &["antigravity\\Antigravity.exe", "Antigravity\\Antigravity.exe"],
+                        &["Antigravity.app"],
+                    )
+            } else {
+                any_exists(&[
+                    h.join(".gemini").join("antigravity"),
+                    h.join(".antigravity"),
+                    c.join("Antigravity"),
+                ])
+            },
             primary_skills_dir: Some(h.join(".gemini").join("config").join("skills")),
             skills_dirs: vec![h.join(".gemini").join("config").join("skills")],
             plugin_dirs: vec![h.join(".gemini").join("config").join("plugins")],
@@ -151,31 +275,40 @@ fn builtin_global_agents(env: &EnvPaths) -> Vec<AgentProfile> {
             ),
             mcp_format: McpFormat::JsonMcpServers,
             mcp_toggle: McpToggleCapability::ManagedStash,
-            detect_hint: "~/.gemini/antigravity".into(),
+            detect_hint: "Antigravity / ~/.gemini/config".into(),
         },
         AgentProfile {
             id: "gemini-cli".into(),
             name: "Gemini CLI".into(),
             short_tag: "GM".into(),
             builtin: true,
-            detected: any_exists(&[
-                h.join(".gemini").join("settings.json"),
-                h.join(".gemini").join("skills"),
-            ]) || check_bin("gemini"),
+            detected: if live {
+                check_bin("gemini") || h.join(".gemini").join("skills").is_dir()
+            } else {
+                any_exists(&[
+                    h.join(".gemini").join("settings.json"),
+                    h.join(".gemini").join("skills"),
+                ])
+            },
             primary_skills_dir: Some(h.join(".gemini").join("skills")),
             skills_dirs: vec![h.join(".gemini").join("skills")],
             plugin_dirs: vec![],
             mcp_config_path: Some(h.join(".gemini").join("settings.json")),
             mcp_format: McpFormat::JsonMcpServers,
             mcp_toggle: McpToggleCapability::ManagedStash,
-            detect_hint: "~/.gemini/settings.json".into(),
+            detect_hint: "gemini CLI / ~/.gemini/skills".into(),
         },
         AgentProfile {
             id: "cursor".into(),
             name: "Cursor".into(),
             short_tag: "CR".into(),
             builtin: true,
-            detected: any_exists(&[h.join(".cursor"), c.join("Cursor")]) || check_bin("cursor"),
+            detected: if live {
+                check_bin("cursor")
+                    || check_app(&["Cursor\\Cursor.exe", "cursor\\Cursor.exe"], &["Cursor.app"])
+            } else {
+                any_exists(&[h.join(".cursor"), c.join("Cursor")])
+            },
             primary_skills_dir: Some(h.join(".cursor").join("skills")),
             skills_dirs: dedup_paths(vec![
                 h.join(".cursor").join("skills"),
@@ -185,14 +318,18 @@ fn builtin_global_agents(env: &EnvPaths) -> Vec<AgentProfile> {
             mcp_config_path: Some(h.join(".cursor").join("mcp.json")),
             mcp_format: McpFormat::JsonMcpServers,
             mcp_toggle: McpToggleCapability::ManagedStash,
-            detect_hint: "~/.cursor".into(),
+            detect_hint: "Cursor / ~/.cursor".into(),
         },
         AgentProfile {
             id: "shared-agents".into(),
             name: "Shared (~/.agents)".into(),
             short_tag: "SH".into(),
             builtin: true,
-            detected: any_exists(&[h.join(".agents")]),
+            detected: if live {
+                h.join(".agents").join("skills").is_dir()
+            } else {
+                any_exists(&[h.join(".agents")])
+            },
             primary_skills_dir: Some(h.join(".agents").join("skills")),
             skills_dirs: vec![h.join(".agents").join("skills")],
             plugin_dirs: vec![h.join(".agents").join("plugins")],
@@ -206,63 +343,96 @@ fn builtin_global_agents(env: &EnvPaths) -> Vec<AgentProfile> {
             name: "GitHub Copilot".into(),
             short_tag: "CP".into(),
             builtin: true,
-            detected: any_exists(&[h.join(".copilot")]),
+            detected: if live {
+                check_bin("copilot")
+                    || check_bin("github-copilot")
+                    || check_vscode_ext(&["github.copilot"])
+            } else {
+                any_exists(&[h.join(".copilot")])
+            },
             primary_skills_dir: Some(h.join(".copilot").join("skills")),
             skills_dirs: vec![h.join(".copilot").join("skills")],
             plugin_dirs: vec![],
             mcp_config_path: Some(h.join(".copilot").join("mcp-config.json")),
             mcp_format: McpFormat::JsonMcpServers,
             mcp_toggle: McpToggleCapability::ManagedStash,
-            detect_hint: "~/.copilot".into(),
+            detect_hint: "GitHub Copilot".into(),
         },
         AgentProfile {
             id: "vscode".into(),
             name: "VS Code".into(),
             short_tag: "VS".into(),
             builtin: true,
-            detected: any_exists(&[c.join("Code").join("User")]) || check_bin("code"),
+            detected: if live {
+                check_bin("code")
+                    || check_app(
+                        &["Microsoft VS Code\\Code.exe"],
+                        &["Visual Studio Code.app"],
+                    )
+            } else {
+                any_exists(&[c.join("Code").join("User")])
+            },
             primary_skills_dir: None,
             skills_dirs: vec![],
             plugin_dirs: vec![],
             mcp_config_path: Some(c.join("Code").join("User").join("mcp.json")),
             mcp_format: McpFormat::JsonServers,
             mcp_toggle: McpToggleCapability::ManagedStash,
-            detect_hint: "Code/User/mcp.json".into(),
+            detect_hint: "VS Code / Code/User/mcp.json".into(),
         },
         AgentProfile {
             id: "claude-desktop".into(),
             name: "Claude Desktop".into(),
             short_tag: "CD".into(),
             builtin: true,
-            detected: any_exists(&[c.join("Claude"), l.join("Claude")]),
+            detected: if live {
+                check_msix("Claude_")
+                    || check_app(
+                        &["AnthropicClaude\\claude.exe", "Claude\\Claude.exe"],
+                        &["Claude.app"],
+                    )
+            } else {
+                any_exists(&[c.join("Claude"), l.join("Claude")])
+            },
             primary_skills_dir: None,
             skills_dirs: vec![],
             plugin_dirs: vec![],
-            mcp_config_path: Some(c.join("Claude").join("claude_desktop_config.json")),
+            mcp_config_path: Some(claude_desktop_cfg),
             mcp_format: McpFormat::JsonMcpServers,
             mcp_toggle: McpToggleCapability::ManagedStash,
-            detect_hint: "Claude/claude_desktop_config.json".into(),
+            detect_hint: "Claude Desktop".into(),
         },
         AgentProfile {
             id: "opencode".into(),
             name: "OpenCode".into(),
             short_tag: "OC".into(),
             builtin: true,
-            detected: any_exists(&[opencode_base.clone()]) || check_bin("opencode"),
+            detected: if live {
+                check_bin("opencode")
+                    || h.join(".opencode").join("bin").join("opencode").is_file()
+                    || h.join(".opencode").join("bin").join("opencode.exe").is_file()
+            } else {
+                any_exists(&[opencode_base.clone()])
+            },
             primary_skills_dir: Some(opencode_base.join("skills")),
             skills_dirs: vec![opencode_base.join("skills")],
             plugin_dirs: vec![],
             mcp_config_path: Some(opencode_base.join("opencode.json")),
             mcp_format: McpFormat::OpencodeJson,
             mcp_toggle: McpToggleCapability::NativeEnabled,
-            detect_hint: "~/.config/opencode".into(),
+            detect_hint: "opencode / ~/.config/opencode".into(),
         },
         AgentProfile {
             id: "windsurf".into(),
             name: "Windsurf".into(),
             short_tag: "WS".into(),
             builtin: true,
-            detected: any_exists(&[h.join(".codeium").join("windsurf"), h.join(".windsurf")]),
+            detected: if live {
+                check_bin("windsurf")
+                    || check_app(&["Windsurf\\Windsurf.exe"], &["Windsurf.app"])
+            } else {
+                any_exists(&[h.join(".codeium").join("windsurf"), h.join(".windsurf")])
+            },
             primary_skills_dir: Some(h.join(".codeium").join("windsurf").join("skills")),
             skills_dirs: dedup_paths(vec![
                 h.join(".codeium").join("windsurf").join("skills"),
@@ -272,42 +442,58 @@ fn builtin_global_agents(env: &EnvPaths) -> Vec<AgentProfile> {
             mcp_config_path: Some(h.join(".codeium").join("windsurf").join("mcp_config.json")),
             mcp_format: McpFormat::JsonMcpServers,
             mcp_toggle: McpToggleCapability::ManagedStash,
-            detect_hint: "~/.codeium/windsurf".into(),
+            detect_hint: "Windsurf".into(),
         },
         AgentProfile {
             id: "kiro".into(),
             name: "Kiro".into(),
             short_tag: "KR".into(),
             builtin: true,
-            detected: any_exists(&[h.join(".kiro")]),
+            detected: if live {
+                check_bin("kiro") || check_app(&["Kiro\\Kiro.exe"], &["Kiro.app"])
+            } else {
+                any_exists(&[h.join(".kiro")])
+            },
             primary_skills_dir: Some(h.join(".kiro").join("skills")),
             skills_dirs: vec![h.join(".kiro").join("skills")],
             plugin_dirs: vec![],
             mcp_config_path: Some(h.join(".kiro").join("settings").join("mcp.json")),
             mcp_format: McpFormat::JsonMcpServers,
             mcp_toggle: McpToggleCapability::NativeDisabled,
-            detect_hint: "~/.kiro".into(),
+            detect_hint: "Kiro".into(),
         },
         AgentProfile {
             id: "trae".into(),
             name: "Trae".into(),
             short_tag: "TR".into(),
             builtin: true,
-            detected: any_exists(&[h.join(".trae")]),
+            detected: if live {
+                check_bin("trae")
+                    || check_app(
+                        &["Trae\\Trae.exe", "Trae CN\\Trae CN.exe"],
+                        &["Trae.app"],
+                    )
+            } else {
+                any_exists(&[h.join(".trae")])
+            },
             primary_skills_dir: Some(h.join(".trae").join("skills")),
             skills_dirs: vec![h.join(".trae").join("skills")],
             plugin_dirs: vec![],
             mcp_config_path: Some(h.join(".trae").join("mcp.json")),
             mcp_format: McpFormat::JsonMcpServers,
             mcp_toggle: McpToggleCapability::ManagedStash,
-            detect_hint: "~/.trae".into(),
+            detect_hint: "Trae".into(),
         },
         AgentProfile {
             id: "cline-roo".into(),
             name: "Cline / Roo".into(),
             short_tag: "CL".into(),
             builtin: true,
-            detected: any_exists(&[h.join(".cline"), h.join(".roo"), cline_mcp.clone()]),
+            detected: if live {
+                check_vscode_ext(&["saoudrizwan.claude-dev", "rooveterinaryinc.roo-cline"])
+            } else {
+                any_exists(&[h.join(".cline"), h.join(".roo"), cline_mcp.clone()])
+            },
             primary_skills_dir: Some(h.join(".cline").join("skills")),
             skills_dirs: dedup_paths(vec![
                 h.join(".cline").join("skills"),
@@ -317,7 +503,7 @@ fn builtin_global_agents(env: &EnvPaths) -> Vec<AgentProfile> {
             mcp_config_path: Some(cline_mcp),
             mcp_format: McpFormat::JsonMcpServers,
             mcp_toggle: McpToggleCapability::NativeDisabled,
-            detect_hint: "~/.cline | Cline MCP".into(),
+            detect_hint: "Cline / Roo Code".into(),
         },
     ]
 }
