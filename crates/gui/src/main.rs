@@ -2,6 +2,7 @@
 
 mod app;
 mod i18n;
+mod icons;
 mod theme;
 mod views;
 
@@ -24,8 +25,9 @@ fn main() -> iced::Result {
     .theme(SkillsManagerApp::theme)
     .default_font(DEFAULT_UI_FONT)
     .window(iced::window::Settings {
-        size: Size::new(1320.0, 840.0),
-        min_size: Some(Size::new(980.0, 640.0)),
+        size: Size::new(1360.0, 860.0),
+        min_size: Some(Size::new(1020.0, 660.0)),
+        icon: icons::load_window_icon(),
         ..Default::default()
     })
     .run_with(SkillsManagerApp::new)

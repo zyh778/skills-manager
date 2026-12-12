@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 skills-manager-core = { path = "../core" }
 iced.workspace = true
+image.workspace = true
 tokio.workspace = true
 rfd.workspace = true
 open.workspace = true
