@@ -48,13 +48,25 @@ cargo run -p skills-manager
 cargo build --release -p skills-manager
 ```
 
+## 自动化发布（Windows amd64 / Linux amd64）
+
+仓库已内置两条 GitHub Actions 流水线：
+
+- **持续集成**（`.github/workflows/ci.yml`）：在 `main` 推送、PR 或手动触发时运行 Windows amd64 与 Linux amd64 测试并产出临时构建归档。
+- **版本发布**（`.github/workflows/release.yml`）：推送 `v*` 标签（如 `git tag v0.1.0 && git push origin v0.1.0`）或在 GitHub Actions 页面手动触发 `Release` 工作流，自动构建并发布：
+  - `skills-manager-<tag>-windows-amd64.zip`（`x86_64-pc-windows-msvc`）
+  - `skills-manager-<tag>-linux-amd64.tar.gz`（`x86_64-unknown-linux-gnu`）
+  - `SHA256SUMS.txt`
+
 ## 工程目录
 
 ```text
-├── Cargo.toml                  # Cargo Workspace 根配置
-├── SPEC.md                     # 完整架构与交互设计规范
-├── .github/workflows/ci.yml    # Windows + Linux 自动化构建与测试
+├── Cargo.toml                      # Cargo Workspace 根配置
+├── SPEC.md                         # 完整架构与交互设计规范
+├── .github/workflows/
+│   ├── ci.yml                      # Windows / Linux amd64 自动化测试与构建
+│   └── release.yml                 # Windows / Linux amd64 打包校验与 GitHub Release 发布
 └── crates/
-    ├── core/                   # skills-manager-core（纯业务逻辑，零 GUI 依赖）
-    └── gui/                    # skills-manager（iced 原生桌面应用）
+    ├── core/                       # skills-manager-core（纯业务逻辑，零 GUI 依赖）
+    └── gui/                        # skills-manager（iced 原生桌面应用）
 ```
