@@ -187,5 +187,7 @@ fn readonly_live_host_scan_does_not_panic_or_mutate_host() {
         snap.mcp_servers.len(),
         snap.warnings
     );
-    assert!(!snap.agents.is_empty());
+    let all_agents = engine.discover_agents(&Scope::Global, &settings);
+    assert!(!all_agents.is_empty());
+    assert!(snap.agents.iter().all(|a| a.detected));
 }
