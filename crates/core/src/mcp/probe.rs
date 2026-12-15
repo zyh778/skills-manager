@@ -190,7 +190,7 @@ async fn probe_stdio(
             "params": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
-                "clientInfo": { "name": "skills-manager", "version": "0.1.0" }
+                "clientInfo": { "name": "skills-manager", "version": env!("CARGO_PKG_VERSION") }
             }
         });
         let init_line = format!("{init_req}\n");
@@ -316,7 +316,7 @@ async fn probe_http_or_sse(
         "params": {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": { "name": "skills-manager", "version": "0.1.0" }
+            "clientInfo": { "name": "skills-manager", "version": env!("CARGO_PKG_VERSION") }
         }
     });
 
