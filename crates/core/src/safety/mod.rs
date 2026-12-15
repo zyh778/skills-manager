@@ -4,6 +4,7 @@ use crate::store::{atomic_write_bytes, AppPaths};
 use chrono::Utc;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use walkdir::WalkDir;
 
 /// 判断路径是否为符号链接（不跟随链接）
@@ -148,12 +149,15 @@ impl BackupManager {
     }
 
     fn new_backup_id(prefix: &str) -> String {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let now = Utc::now();
         format!(
-            "{}-{}-{}",
+            "{}-{}-{:03}-{:04x}",
             prefix,
             now.format("%Y%m%d-%H%M%S"),
-            now.timestamp_subsec_millis()
+            now.timestamp_subsec_millis(),
+            seq & 0xffff
         )
     }
 
