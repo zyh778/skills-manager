@@ -53,9 +53,10 @@ cargo build --release -p skills-manager
 仓库已内置两条 GitHub Actions 流水线：
 
 - **持续集成**（`.github/workflows/ci.yml`）：在 `main` 推送、PR 或手动触发时运行 Windows amd64 与 Linux amd64 测试并产出临时构建归档。
-- **版本发布**（`.github/workflows/release.yml`）：推送 `v*` 标签（如 `git tag v0.1.0 && git push origin v0.1.0`）或在 GitHub Actions 页面手动触发 `Release` 工作流，自动构建并发布：
-  - `skills-manager-<tag>-windows-amd64.zip`（`x86_64-pc-windows-msvc`）
-  - `skills-manager-<tag>-linux-amd64.tar.gz`（`x86_64-unknown-linux-gnu`）
+- **版本发布**（`.github/workflows/release.yml`）：推送 `v*` 标签（如 `git tag v0.1.1 && git push origin v0.1.1`）或在 GitHub Actions 页面手动触发 `Release` 工作流，自动构建并发布：
+  - `skills-manager-<tag>-windows-amd64-setup.exe`（Windows amd64 Inno Setup 安装程序）
+  - `skills-manager_<version>_amd64.deb`（Debian / Ubuntu amd64 安装包）
+  - `skills-manager-<tag>-linux-amd64.AppImage`（Linux amd64 通用便携包）
   - `SHA256SUMS.txt`
 
 ## 工程目录
@@ -63,9 +64,12 @@ cargo build --release -p skills-manager
 ```text
 ├── Cargo.toml                      # Cargo Workspace 根配置
 ├── SPEC.md                         # 完整架构与交互设计规范
+├── packaging/
+│   ├── windows/                    # Windows 多分辨率 ICO 与 Inno Setup 安装脚本
+│   └── linux/                      # .desktop 桌面入口与 .deb / .AppImage 打包脚本
 ├── .github/workflows/
 │   ├── ci.yml                      # Windows / Linux amd64 自动化测试与构建
-│   └── release.yml                 # Windows / Linux amd64 打包校验与 GitHub Release 发布
+│   └── release.yml                 # Windows .exe 安装包与 Linux .deb/.AppImage 发布流水线
 └── crates/
     ├── core/                       # skills-manager-core（纯业务逻辑，零 GUI 依赖）
     └── gui/                        # skills-manager（iced 原生桌面应用）

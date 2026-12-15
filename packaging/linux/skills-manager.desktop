@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Skills Manager
+GenericName=AI Agent Skills & MCP Manager
+Comment=Unified GUI manager for AI Agent Skills and MCP servers
+Comment[zh_CN]=AI Agent Skills 与 MCP 统一桌面管理工具
+Exec=skills-manager
+Icon=skills-manager
+Terminal=false
+Categories=Development;Utility;
+Keywords=AI;Agent;Skills;MCP;Claude;Codex;Cursor;
+StartupNotify=true
+StartupWMClass=skills-manager

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '发布标签（留空则自动读取 Cargo.toml 版本号，例如 v0.1.0）'
+        description: '发布标签（留空则自动读取 Cargo.toml 版本号，例如 v0.1.1）'
         required: false
         type: string
       prerelease:
@@ -38,6 +38,7 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
+      deb_version: ${{ steps.meta.outputs.deb_version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
       draft: ${{ steps.meta.outputs.draft }}
     steps:
@@ -65,6 +66,7 @@ jobs:
             TAG="v${TAG}"
           fi
           VERSION="${TAG#v}"
+          DEB_VERSION="$(printf '%s' "$VERSION" | tr '-' '~')"
 
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             PRERELEASE="${{ inputs.prerelease }}"
@@ -80,6 +82,7 @@ jobs:
 
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "deb_version=${DEB_VERSION}" >> "$GITHUB_OUTPUT"
           echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
           echo "draft=${DRAFT}" >> "$GITHUB_OUTPUT"
 
@@ -87,6 +90,7 @@ jobs:
             echo "### Release Metadata"
             echo "- Tag: \`${TAG}\`"
             echo "- Version: \`${VERSION}\`"
+            echo "- Debian Version: \`${DEB_VERSION}\`"
             echo "- Prerelease: \`${PRERELEASE}\`"
             echo "- Draft: \`${DRAFT}\`"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -98,12 +102,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Windows amd64
+          - name: Windows amd64 (.exe installer)
             os: windows-latest
             target: x86_64-pc-windows-msvc
             platform_tag: windows-amd64
             bin_name: skills-manager.exe
-          - name: Linux amd64
+          - name: Linux amd64 (.deb & .AppImage)
             os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             platform_tag: linux-amd64
@@ -115,7 +119,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Install Linux desktop dependencies
+      - name: Install Linux desktop & packaging dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -129,7 +133,14 @@ jobs:
             libxcb-xfixes0-dev \
             libfontconfig1-dev \
             libgtk-3-dev \
-            pkg-config
+            pkg-config \
+            dpkg-dev \
+            desktop-file-utils \
+            file
+
+      - name: Validate Linux desktop entry
+        if: runner.os == 'Linux'
+        run: desktop-file-validate packaging/linux/skills-manager.desktop
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -148,58 +159,143 @@ jobs:
       - name: Build release binary (${{ matrix.target }})
         run: cargo build --release --locked --target ${{ matrix.target }} -p skills-manager
 
-      - name: Package Windows amd64 archive
+      - name: Build Windows amd64 .exe installer (Inno Setup)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $tag = "${{ needs.prepare.outputs.tag }}"
-          $pkgName = "skills-manager-$tag-${{ matrix.platform_tag }}"
-          $stage = "stage/$pkgName"
-          $binSrc = "target/${{ matrix.target }}/release/${{ matrix.bin_name }}"
-          New-Item -ItemType Directory -Force -Path $stage, "dist" | Out-Null
-          Copy-Item $binSrc "$stage/"
-          Copy-Item "README.md" "$stage/"
-          $archive = "dist/$pkgName.zip"
-          Compress-Archive -Path $stage -DestinationPath $archive -Force
-          $hash = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          $version = "${{ needs.prepare.outputs.version }}"
+          $baseVer = ($version -split '-')[0]
+          $parts = @($baseVer -split '\.')
+          while ($parts.Count -lt 4) { $parts += '0' }
+          $numericVer = ($parts[0..3] -join '.')
+
+          choco install innosetup --no-progress -y
+          if ($LASTEXITCODE -ne 0) {
+            winget install --id JRSoftware.InnoSetup --exact --silent --accept-package-agreements --accept-source-agreements
+          }
+
+          $candidates = @(
+            (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            "C:\ProgramData\Chocolatey\bin\ISCC.exe"
+          ) | Where-Object { $_ -and (Test-Path $_) }
+          $iscc = $candidates | Select-Object -First 1
+          if (-not $iscc) {
+            throw "ISCC.exe not found after installing Inno Setup"
+          }
+          Write-Host "Using Inno Setup Compiler: $iscc"
+
+          $distDir = Join-Path (Get-Location) "dist"
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+          $binSrc = Join-Path (Get-Location) "target\${{ matrix.target }}\release\${{ matrix.bin_name }}"
+          $setupBase = "skills-manager-$tag-${{ matrix.platform_tag }}-setup"
+
+          $isccArgs = @(
+            "/DMyAppVersion=$version",
+            "/DMyNumericVersion=$numericVer",
+            "/DMyAppTag=$tag",
+            "/DSourceExe=$binSrc",
+            "/DOutputDir=$distDir",
+            "/DOutputBaseFilename=$setupBase"
+          )
+
+          try {
+            $zhIsl = Join-Path (Get-Location) "packaging\windows\ChineseSimplified.isl"
+            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/ChineseSimplified.isl" -OutFile $zhIsl -TimeoutSec 20
+            if ((Test-Path $zhIsl) -and ((Get-Item $zhIsl).Length -gt 1000)) {
+              $isccArgs += "/DChineseIsl=ChineseSimplified.isl"
+              Write-Host "Included ChineseSimplified.isl in installer"
+            }
+          } catch {
+            Write-Warning "Could not download ChineseSimplified.isl, continuing with English UI: $_"
+          }
+
+          & $iscc @isccArgs "packaging\windows\installer.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $setupExe = Join-Path $distDir "$setupBase.exe"
+          if (-not (Test-Path $setupExe)) {
+            throw "Expected installer not found: $setupExe"
+          }
+          $setupBytes = (Get-Item $setupExe).Length
+          if ($setupBytes -lt 1MB) {
+            throw "Installer size looks unexpectedly small: $setupBytes bytes"
+          }
+
+          $hash = (Get-FileHash -Path $setupExe -Algorithm SHA256).Hash.ToLowerInvariant()
           [System.IO.File]::WriteAllText(
-            (Join-Path (Get-Location) "$archive.sha256"),
-            "$hash  $pkgName.zip`n",
+            "$setupExe.sha256",
+            "$hash  $setupBase.exe`n",
             [System.Text.UTF8Encoding]::new($false)
           )
+
           $binSize = [math]::Round((Get-Item $binSrc).Length / 1MB, 2)
-          $zipSize = [math]::Round((Get-Item $archive).Length / 1MB, 2)
+          $setupSize = [math]::Round($setupBytes / 1MB, 2)
           @(
             "### Windows amd64 ($tag)"
-            "- Binary: $pkgName/${{ matrix.bin_name }} ($binSize MB)"
-            "- Archive: $pkgName.zip ($zipSize MB)"
-            "- SHA-256: $hash"
+            "- Binary: ``${{ matrix.bin_name }}`` ($binSize MB)"
+            "- Installer: ``$setupBase.exe`` ($setupSize MB)"
+            "- SHA-256: ``$hash``"
           ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY
 
-      - name: Package Linux amd64 archive
+      - name: Build & verify Linux amd64 .deb and .AppImage
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
           TAG="${{ needs.prepare.outputs.tag }}"
-          PKG_NAME="skills-manager-${TAG}-${{ matrix.platform_tag }}"
-          STAGE="stage/${PKG_NAME}"
+          DEB_VERSION="${{ needs.prepare.outputs.deb_version }}"
           BIN_SRC="target/${{ matrix.target }}/release/${{ matrix.bin_name }}"
-          mkdir -p "$STAGE" dist
-          cp "$BIN_SRC" "$STAGE/"
-          chmod +x "$STAGE/${{ matrix.bin_name }}"
-          cp README.md "$STAGE/"
-          ARCHIVE="dist/${PKG_NAME}.tar.gz"
-          tar -czf "$ARCHIVE" -C stage "$PKG_NAME"
-          (cd dist && sha256sum "${PKG_NAME}.tar.gz" > "${PKG_NAME}.tar.gz.sha256")
+          mkdir -p dist
+
+          # 1. Build & smoke-test .deb package
+          bash packaging/linux/build-deb.sh "$BIN_SRC" "$TAG" dist
+          DEB_FILE="dist/skills-manager_${DEB_VERSION}_amd64.deb"
+          sudo apt-get install -y "./${DEB_FILE}"
+          test -x /usr/bin/skills-manager
+          test -f /usr/share/applications/skills-manager.desktop
+          test -f /usr/share/icons/hicolor/scalable/apps/skills-manager.svg
+
+          # 2. Download appimagetool, build & smoke-test .AppImage
+          APPIMAGETOOL="${RUNNER_TEMP}/appimagetool-x86_64.AppImage"
+          curl -fsSL --retry 3 -o "$APPIMAGETOOL" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$APPIMAGETOOL"
+
+          bash packaging/linux/build-appimage.sh "$BIN_SRC" "$TAG" dist "$APPIMAGETOOL"
+          APPIMAGE_FILE="dist/skills-manager-${TAG}-linux-amd64.AppImage"
+          file "$APPIMAGE_FILE"
+
+          (
+            cd "$RUNNER_TEMP"
+            rm -rf squashfs-root
+            APPIMAGE_EXTRACT_AND_RUN=1 "${GITHUB_WORKSPACE}/${APPIMAGE_FILE}" --appimage-extract >/dev/null
+            test -x squashfs-root/AppRun
+            test -x squashfs-root/usr/bin/skills-manager
+            test -f squashfs-root/skills-manager.desktop
+            rm -rf squashfs-root
+          )
+
+          # 3. Generate SHA-256 checksums
+          (
+            cd dist
+            sha256sum "skills-manager_${DEB_VERSION}_amd64.deb" > "skills-manager_${DEB_VERSION}_amd64.deb.sha256"
+            sha256sum "skills-manager-${TAG}-linux-amd64.AppImage" > "skills-manager-${TAG}-linux-amd64.AppImage.sha256"
+          )
+
           BIN_SIZE=$(du -h "$BIN_SRC" | cut -f1)
-          TAR_SIZE=$(du -h "$ARCHIVE" | cut -f1)
-          HASH=$(cut -d' ' -f1 "${ARCHIVE}.sha256")
+          DEB_SIZE=$(du -h "$DEB_FILE" | cut -f1)
+          APPIMAGE_SIZE=$(du -h "$APPIMAGE_FILE" | cut -f1)
+          DEB_HASH=$(cut -d' ' -f1 "${DEB_FILE}.sha256")
+          APPIMAGE_HASH=$(cut -d' ' -f1 "${APPIMAGE_FILE}.sha256")
           {
             echo "### Linux amd64 (${TAG})"
-            echo "- Binary: ${PKG_NAME}/${{ matrix.bin_name }} (${BIN_SIZE})"
-            echo "- Archive: ${PKG_NAME}.tar.gz (${TAR_SIZE})"
-            echo "- SHA-256: ${HASH}"
+            echo "- Binary: \`${{ matrix.bin_name }}\` (${BIN_SIZE})"
+            echo "- DEB: \`skills-manager_${DEB_VERSION}_amd64.deb\` (${DEB_SIZE}) — \`${DEB_HASH}\`"
+            echo "- AppImage: \`skills-manager-${TAG}-linux-amd64.AppImage\` (${APPIMAGE_SIZE}) — \`${APPIMAGE_HASH}\`"
             echo ""
             echo "<details><summary>Dynamic library dependencies (ldd)</summary>"
             echo ""
@@ -250,20 +346,26 @@ jobs:
           make_latest: ${{ (needs.prepare.outputs.prerelease == 'true' || needs.prepare.outputs.draft == 'true') && 'false' || 'true' }}
           generate_release_notes: true
           body: |
-            ### 预编译发布包 (amd64 / x86_64)
+            ### 安装包与便携版 (amd64 / x86_64)
 
-            | 平台 | 架构 | 压缩包 |
+            | 平台 | 格式 | 安装包文件名 |
             | --- | --- | --- |
-            | Windows | amd64 (`x86_64-pc-windows-msvc`) | `skills-manager-${{ needs.prepare.outputs.tag }}-windows-amd64.zip` |
-            | Linux | amd64 (`x86_64-unknown-linux-gnu`) | `skills-manager-${{ needs.prepare.outputs.tag }}-linux-amd64.tar.gz` |
+            | Windows amd64 | `.exe` 安装程序 | `skills-manager-${{ needs.prepare.outputs.tag }}-windows-amd64-setup.exe` |
+            | Debian / Ubuntu amd64 | `.deb` 安装包 | `skills-manager_${{ needs.prepare.outputs.deb_version }}_amd64.deb` |
+            | Linux amd64 (通用) | `.AppImage` | `skills-manager-${{ needs.prepare.outputs.tag }}-linux-amd64.AppImage` |
 
-            使用 `SHA256SUMS.txt` 校验完整性：
+            #### Linux 安装提示
+            - **Debian / Ubuntu (`.deb`)**：`sudo apt install ./skills-manager_${{ needs.prepare.outputs.deb_version }}_amd64.deb`
+            - **通用 Linux (`.AppImage`)**：`chmod +x skills-manager-${{ needs.prepare.outputs.tag }}-linux-amd64.AppImage && ./skills-manager-${{ needs.prepare.outputs.tag }}-linux-amd64.AppImage`
+
+            #### 完整性校验
             ```bash
             sha256sum -c SHA256SUMS.txt
             ```
           files: |
-            dist/skills-manager-*.zip
-            dist/skills-manager-*.tar.gz
+            dist/skills-manager-*-windows-amd64-setup.exe
+            dist/skills-manager_*_amd64.deb
+            dist/skills-manager-*-linux-amd64.AppImage
             dist/SHA256SUMS.txt
 
       - name: Write release summary
