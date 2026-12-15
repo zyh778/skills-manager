@@ -5,11 +5,12 @@ use crate::app::{
 use crate::i18n::Strings;
 use crate::icons::{agent_brand_badge, empty_hub_illustration, ui_icon, UiIcon};
 use crate::theme::{
-    checkbox_indicator, danger_button_style, divider, drawer_style, ghost_action_button_style,
-    list_well_style, modal_card_style, modern_editor_style, modern_input_style, nav_button_style,
-    pill_badge_style, primary_button_style, recessed_track_style, section_eyebrow,
-    segmented_button_style, selectable_row_style, status_pill_button_style, subtle_button_style,
-    surface_card_style, thin_scrollable_style, UiTokens, FONT_MONO, FONT_UI_BOLD,
+    checkbox_indicator, divider, drawer_style, ghost_action_button_style,
+    ghost_danger_button_style, list_well_style, modal_card_style, modern_editor_style,
+    modern_input_style, mono_text, nav_button_style, pill_badge_style, primary_button_style,
+    recessed_track_style, section_eyebrow, segmented_button_style, selectable_row_style,
+    subtle_button_style, surface_card_style, thin_scrollable_style, ui_text, UiTokens, FONT_MONO,
+    FONT_UI_BOLD,
 };
 use iced::widget::{
     button, column, container, row, scrollable, text, text_editor, text_input, Space,
@@ -34,7 +35,7 @@ pub fn view_agent_mcp_panel<'a>(
     let mut toolbar = row![
         button(
             row![
-                ui_icon(UiIcon::Plus, 13.0, tokens.accent_fg),
+                ui_icon(UiIcon::Plus, 13.0, tokens.primary_fg),
                 text(s.btn_add_mcp.trim_start_matches("+ "))
                     .size(12)
                     .font(FONT_UI_BOLD),
@@ -51,7 +52,7 @@ pub fn view_agent_mcp_panel<'a>(
                     UiIcon::Shield,
                     13.0,
                     if app.settings.mask_secrets {
-                        tokens.accent
+                        tokens.text_primary
                     } else {
                         tokens.text_muted
                     }
@@ -103,7 +104,7 @@ pub fn view_agent_mcp_panel<'a>(
     let body: Element<'a, Message> = if servers.is_empty() {
         container(
             column![
-                empty_hub_illustration(280.0),
+                empty_hub_illustration(220.0, tokens),
                 text(s.mcp_empty).size(13).color(tokens.text_secondary),
             ]
             .spacing(14)
@@ -128,22 +129,21 @@ pub fn view_agent_mcp_panel<'a>(
             } else if srv.disabled_via_stash {
                 (s.mcp_status_stashed, tokens.warning, tokens.warning_soft)
             } else {
-                (s.status_disabled, tokens.text_muted, tokens.bg_elevated)
+                (s.status_disabled, tokens.text_muted, tokens.bg_recessed)
             };
 
             let mut title_row = row![
-                text(&srv.name)
+                ui_text(&srv.name)
                     .size(14)
                     .font(FONT_UI_BOLD)
                     .color(tokens.text_primary),
                 container(
-                    text(srv.transport.kind_label())
+                    mono_text(srv.transport.kind_label())
                         .size(10)
-                        .font(FONT_MONO)
-                        .color(tokens.accent)
+                        .color(tokens.text_secondary)
                 )
                 .padding([2, 7])
-                .style(pill_badge_style(tokens.accent_soft, tokens.accent)),
+                .style(pill_badge_style(tokens.bg_recessed, tokens.border_strong)),
                 container(text(status_text).size(10).color(status_fg))
                     .padding([2, 7])
                     .style(pill_badge_style(status_bg, status_fg)),
@@ -161,10 +161,14 @@ pub fn view_agent_mcp_panel<'a>(
                 if res.ok {
                     title_row = title_row.push(
                         container(
-                            text(format!("✓ {} tools · {}ms", res.tools.len(), res.latency_ms))
-                                .size(10)
-                                .font(FONT_MONO)
-                                .color(tokens.success),
+                            row![
+                                ui_icon(UiIcon::Check, 10.0, tokens.success),
+                                mono_text(format!("{} tools · {}ms", res.tools.len(), res.latency_ms))
+                                    .size(10)
+                                    .color(tokens.success),
+                            ]
+                            .spacing(4)
+                            .align_y(Alignment::Center),
                         )
                         .padding([2, 7])
                         .style(pill_badge_style(tokens.success_soft, tokens.success)),
@@ -177,9 +181,16 @@ pub fn view_agent_mcp_panel<'a>(
                     );
                 } else {
                     title_row = title_row.push(
-                        container(text("✕ Probe Failed").size(10).color(tokens.danger))
-                            .padding([2, 7])
-                            .style(pill_badge_style(tokens.danger_soft, tokens.danger)),
+                        container(
+                            row![
+                                ui_icon(UiIcon::X, 10.0, tokens.danger),
+                                text("Probe Failed").size(10).color(tokens.danger),
+                            ]
+                            .spacing(4)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([2, 7])
+                        .style(pill_badge_style(tokens.danger_soft, tokens.danger)),
                     );
                 }
             }
@@ -199,9 +210,8 @@ pub fn view_agent_mcp_panel<'a>(
             let info_btn = button(
                 column![
                     title_row,
-                    text(subtitle)
+                    mono_text(subtitle)
                         .size(11)
-                        .font(FONT_MONO)
                         .color(tokens.text_secondary),
                 ]
                 .spacing(5),
@@ -211,15 +221,20 @@ pub fn view_agent_mcp_panel<'a>(
             .style(nav_button_style(tokens, false))
             .on_press(Message::SelectMcp(srv.agent_id.clone(), srv.name.clone()));
 
-            let (toggle_lbl, t_fg, t_bg) = if srv.enabled {
-                (s.btn_disable, tokens.warning, tokens.warning_soft)
+            let toggle_lbl = if srv.enabled {
+                s.btn_disable
             } else {
-                (s.btn_enable, tokens.success, tokens.success_soft)
+                s.btn_enable
+            };
+            let toggle_icon_color = if srv.enabled {
+                tokens.text_muted
+            } else {
+                tokens.text_primary
             };
 
             let mut probe_btn = button(
                 row![
-                    ui_icon(UiIcon::Zap, 12.0, tokens.accent),
+                    ui_icon(UiIcon::Zap, 12.0, tokens.text_secondary),
                     text(if probing { s.btn_probing } else { s.btn_probe }).size(11),
                 ]
                 .spacing(4)
@@ -235,14 +250,14 @@ pub fn view_agent_mcp_panel<'a>(
                 probe_btn,
                 button(
                     row![
-                        ui_icon(UiIcon::Power, 12.0, t_fg),
+                        ui_icon(UiIcon::Power, 12.0, toggle_icon_color),
                         text(toggle_lbl).size(11),
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center),
                 )
                 .padding([6, 10])
-                .style(status_pill_button_style(t_fg, t_bg))
+                .style(subtle_button_style(tokens, false))
                 .on_press(Message::ToggleMcp {
                     agent_id: srv.agent_id.clone(),
                     server_name: srv.name.clone(),
@@ -250,22 +265,22 @@ pub fn view_agent_mcp_panel<'a>(
                 }),
                 button(
                     row![
-                        ui_icon(UiIcon::Copy, 12.0, tokens.accent),
+                        ui_icon(UiIcon::Copy, 12.0, tokens.text_secondary),
                         text(s.btn_copy_to).size(11),
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center),
                 )
                 .padding([6, 10])
-                .style(status_pill_button_style(tokens.accent, tokens.accent_soft))
+                .style(subtle_button_style(tokens, false))
                 .on_press(Message::OpenCopyMcpModal(srv.clone())),
                 button(ui_icon(UiIcon::Edit, 13.0, tokens.text_secondary))
                     .padding([6, 8])
                     .style(subtle_button_style(tokens, false))
                     .on_press(Message::OpenMcpEditModal(srv.clone())),
-                button(ui_icon(UiIcon::Trash, 13.0, tokens.danger))
+                button(ui_icon(UiIcon::Trash, 13.0, tokens.text_muted))
                     .padding([6, 8])
-                    .style(danger_button_style(tokens))
+                    .style(ghost_danger_button_style(tokens))
                     .on_press(Message::DeleteMcp {
                         agent_id: srv.agent_id.clone(),
                         server_name: srv.name.clone(),
@@ -313,7 +328,7 @@ pub fn view_mcp_detail_drawer<'a>(
 
     let mut probe_btn = button(
         row![
-            ui_icon(UiIcon::Zap, 12.0, tokens.accent_fg),
+            ui_icon(UiIcon::Zap, 12.0, tokens.primary_fg),
             text(if probing { s.btn_probing } else { s.btn_probe })
                 .size(11)
                 .font(FONT_UI_BOLD),
@@ -349,29 +364,26 @@ pub fn view_mcp_detail_drawer<'a>(
     let meta_box = container(
         column![
             row![
-                agent_brand_badge(&srv.agent_id, tokens, 30.0, false),
-                text(&srv.name)
+                agent_brand_badge(&srv.agent_id, tokens, 22.0, false),
+                ui_text(&srv.name)
                     .size(16)
                     .font(FONT_UI_BOLD)
                     .color(tokens.text_primary),
                 container(
-                    text(srv.transport.kind_label())
+                    mono_text(srv.transport.kind_label())
                         .size(10)
-                        .font(FONT_MONO)
-                        .color(tokens.accent)
+                        .color(tokens.text_secondary)
                 )
                 .padding([2, 7])
-                .style(pill_badge_style(tokens.accent_soft, tokens.accent)),
+                .style(pill_badge_style(tokens.bg_recessed, tokens.border_strong)),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
-            text(srv.transport.summary())
+            mono_text(srv.transport.summary())
                 .size(11)
-                .font(FONT_MONO)
                 .color(tokens.text_secondary),
-            text(format!("Config: {}", srv.config_path.display()))
+            mono_text(format!("Config: {}", srv.config_path.display()))
                 .size(10)
-                .font(FONT_MONO)
                 .color(tokens.text_muted),
         ]
         .spacing(6),
@@ -412,9 +424,8 @@ pub fn view_mcp_detail_drawer<'a>(
         for (k, v) in kv_pairs {
             let masked = mask_value_if_sensitive(k, v, app.settings.mask_secrets);
             kv_col = kv_col.push(
-                text(format!("{k} = {masked}"))
+                mono_text(format!("{k} = {masked}"))
                     .size(11)
-                    .font(FONT_MONO)
                     .color(tokens.text_secondary),
             );
         }
@@ -430,37 +441,44 @@ pub fn view_mcp_detail_drawer<'a>(
     if probing {
         probe_col = probe_col.push(text(s.btn_probing).size(13).color(tokens.accent));
     } else if let Some(res) = probe_res {
-        let summary_line = if res.ok {
-            format!(
-                "✓ 在线 · {}ms · {}{}",
-                res.latency_ms,
-                res.server_info.as_deref().unwrap_or("MCP Server"),
-                res.protocol_version
-                    .as_deref()
-                    .map(|v| format!(" (proto {v})"))
-                    .unwrap_or_default()
+        let (summary_icon, summary_line, summary_color) = if res.ok {
+            (
+                UiIcon::Check,
+                format!(
+                    "在线 · {}ms · {}{}",
+                    res.latency_ms,
+                    res.server_info.as_deref().unwrap_or("MCP Server"),
+                    res.protocol_version
+                        .as_deref()
+                        .map(|v| format!(" (proto {v})"))
+                        .unwrap_or_default()
+                ),
+                tokens.success,
             )
         } else if res.auth_required {
-            format!("{} ({}ms)", s.mcp_auth_required, res.latency_ms)
+            (
+                UiIcon::Shield,
+                format!("{} ({}ms)", s.mcp_auth_required, res.latency_ms),
+                tokens.warning,
+            )
         } else {
-            format!("✕ 探活失败 ({}ms)", res.latency_ms)
-        };
-        let summary_color = if res.ok {
-            tokens.success
-        } else if res.auth_required {
-            tokens.warning
-        } else {
-            tokens.danger
+            (
+                UiIcon::X,
+                format!("探活失败 ({}ms)", res.latency_ms),
+                tokens.danger,
+            )
         };
         probe_col = probe_col.push(
-            text(summary_line)
-                .size(12)
-                .font(FONT_MONO)
-                .color(summary_color),
+            row![
+                ui_icon(summary_icon, 13.0, summary_color),
+                ui_text(summary_line).size(12).color(summary_color),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
         );
 
         if let Some(err) = &res.error_message {
-            probe_col = probe_col.push(text(err).size(11).color(tokens.danger));
+            probe_col = probe_col.push(ui_text(err).size(11).color(tokens.danger));
         }
 
         if !res.tools.is_empty() {
@@ -471,14 +489,13 @@ pub fn view_mcp_detail_drawer<'a>(
                     .color(tokens.text_primary),
             );
             for tool in &res.tools {
-                let mut t_col = column![text(&tool.name)
+                let mut t_col = column![mono_text(&tool.name)
                     .size(12)
-                    .font(FONT_MONO)
-                    .color(tokens.accent)]
+                    .color(tokens.text_primary)]
                 .spacing(3);
                 if !tool.description.is_empty() {
                     t_col = t_col.push(
-                        text(&tool.description)
+                        ui_text(&tool.description)
                             .size(11)
                             .color(tokens.text_secondary),
                     );
@@ -531,7 +548,7 @@ pub fn view_mcp_editor_modal<'a>(
 
     let mut card = column![
         row![
-            agent_brand_badge(&modal.agent_id, tokens, 34.0, false),
+            agent_brand_badge(&modal.agent_id, tokens, 24.0, false),
             text(title)
                 .size(19)
                 .font(FONT_UI_BOLD)
@@ -740,7 +757,7 @@ pub fn view_copy_mcp_modal<'a>(
                     UiIcon::Globe,
                     12.0,
                     if modal.target_scope == Scope::Global {
-                        tokens.accent
+                        tokens.text_primary
                     } else {
                         tokens.text_muted
                     }
@@ -769,12 +786,12 @@ pub fn view_copy_mcp_modal<'a>(
                         UiIcon::Folder,
                         12.0,
                         if active {
-                            tokens.accent
+                            tokens.text_primary
                         } else {
                             tokens.text_muted
                         }
                     ),
-                    text(sc.display_label()).size(12),
+                    ui_text(sc.display_label()).size(12),
                 ]
                 .spacing(5)
                 .align_y(Alignment::Center),
@@ -811,32 +828,30 @@ pub fn view_copy_mcp_modal<'a>(
         let check_box = checkbox_indicator(
             tokens,
             checked,
-            ui_icon(UiIcon::Check, 11.0, tokens.accent_fg),
+            ui_icon(UiIcon::Check, 11.0, tokens.primary_fg),
         );
 
         let btn_inner = row![
             check_box,
-            agent_brand_badge(&agent.id, tokens, 30.0, false),
+            agent_brand_badge(&agent.id, tokens, 22.0, false),
             column![
                 row![
-                    text(agent.name.clone())
+                    ui_text(agent.name.clone())
                         .size(13)
                         .font(FONT_UI_BOLD)
                         .color(tokens.text_primary),
                     container(
-                        text(agent.mcp_format.label())
+                        mono_text(agent.mcp_format.label())
                             .size(10)
-                            .font(FONT_MONO)
-                            .color(tokens.success)
+                            .color(tokens.text_secondary)
                     )
                     .padding([2, 7])
-                    .style(pill_badge_style(tokens.success_soft, tokens.success)),
+                    .style(pill_badge_style(tokens.bg_recessed, tokens.border_strong)),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
-                text(cfg_hint)
+                mono_text(cfg_hint)
                     .size(10)
-                    .font(FONT_MONO)
                     .color(tokens.text_muted),
             ]
             .spacing(2),
@@ -888,15 +903,14 @@ pub fn view_copy_mcp_modal<'a>(
                     .size(19)
                     .font(FONT_UI_BOLD)
                     .color(tokens.text_primary),
-                text(format!(
+                mono_text(format!(
                     "{} ({}) — {}",
                     modal.source.name,
                     modal.source.transport.kind_label(),
                     modal.source.transport.summary()
                 ))
                 .size(11)
-                .font(FONT_MONO)
-                .color(tokens.accent),
+                .color(tokens.text_secondary),
             ]
             .spacing(4),
             Space::with_width(Length::Fill),
@@ -912,27 +926,31 @@ pub fn view_copy_mcp_modal<'a>(
         row![
             section_eyebrow(s.modal_copy_select_targets, tokens),
             container(
-                text(format!("{} {selected_targets} / {total_targets}", s.selected_label))
-                    .size(10)
-                    .font(FONT_MONO)
-                    .color(if selected_targets > 0 {
-                        tokens.accent
+                row![
+                    text(s.selected_label).size(10).color(if selected_targets > 0 {
+                        tokens.text_primary
                     } else {
                         tokens.text_muted
                     }),
+                    mono_text(format!("{selected_targets} / {total_targets}"))
+                        .size(10)
+                        .color(if selected_targets > 0 {
+                            tokens.text_primary
+                        } else {
+                            tokens.text_muted
+                        }),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
             )
             .padding([2, 8])
             .style(pill_badge_style(
                 if selected_targets > 0 {
-                    tokens.accent_soft
+                    tokens.bg_elevated
                 } else {
                     tokens.bg_recessed
                 },
-                if selected_targets > 0 {
-                    tokens.accent
-                } else {
-                    tokens.border_strong
-                },
+                tokens.border_strong,
             )),
             Space::with_width(Length::Fill),
             select_all_btn,
@@ -953,7 +971,7 @@ pub fn view_copy_mcp_modal<'a>(
                 checkbox_indicator(
                     tokens,
                     modal.overwrite,
-                    ui_icon(UiIcon::Check, 11.0, tokens.accent_fg),
+                    ui_icon(UiIcon::Check, 11.0, tokens.primary_fg),
                 ),
                 text(s.mcp_copy_overwrite).size(12),
             ]

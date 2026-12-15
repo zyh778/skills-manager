@@ -2,9 +2,9 @@ use crate::app::{Message, SkillsManagerApp};
 use crate::i18n::Strings;
 use crate::icons::{agent_brand_badge, empty_hub_illustration, ui_icon, UiIcon};
 use crate::theme::{
-    danger_button_style, hero_panel_style, pill_badge_style, primary_button_style,
-    recessed_track_style, segmented_button_style, subtle_button_style, surface_card_style,
-    thin_scrollable_style, UiTokens, FONT_MONO, FONT_UI_BOLD,
+    ghost_danger_button_style, hero_panel_style, mono_text, pill_badge_style, recessed_track_style,
+    segmented_button_style, subtle_button_style, surface_card_style, thin_scrollable_style,
+    ui_text, UiTokens, FONT_UI_BOLD,
 };
 use chrono::Local;
 use iced::widget::{button, column, container, row, scrollable, text, Space};
@@ -86,15 +86,15 @@ pub fn view_backups<'a>(
 
     let retention_seg = container(
         row![
-            button(text("10").size(11).font(FONT_MONO))
+            button(mono_text("10").size(11))
                 .padding([4, 12])
                 .style(segmented_button_style(tokens, app.settings.max_backups == 10))
                 .on_press(Message::SetMaxBackups(10)),
-            button(text("20").size(11).font(FONT_MONO))
+            button(mono_text("20").size(11))
                 .padding([4, 12])
                 .style(segmented_button_style(tokens, app.settings.max_backups == 20))
                 .on_press(Message::SetMaxBackups(20)),
-            button(text("50").size(11).font(FONT_MONO))
+            button(mono_text("50").size(11))
                 .padding([4, 12])
                 .style(segmented_button_style(tokens, app.settings.max_backups == 50))
                 .on_press(Message::SetMaxBackups(50)),
@@ -110,10 +110,16 @@ pub fn view_backups<'a>(
             .color(tokens.text_secondary),
         retention_seg,
         Space::with_width(Length::Fill),
-        text(format!("{} {}", app.backups.len(), s.backups_count_suffix))
-            .size(11)
-            .font(FONT_MONO)
-            .color(tokens.text_muted),
+        row![
+            mono_text(app.backups.len().to_string())
+                .size(11)
+                .color(tokens.text_secondary),
+            text(s.backups_count_suffix)
+                .size(11)
+                .color(tokens.text_muted),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
@@ -121,7 +127,7 @@ pub fn view_backups<'a>(
     let body: Element<'a, Message> = if app.backups.is_empty() {
         container(
             column![
-                empty_hub_illustration(300.0),
+                empty_hub_illustration(220.0, tokens),
                 text(s.backups_empty).size(13).color(tokens.text_secondary),
             ]
             .spacing(14)
@@ -136,8 +142,8 @@ pub fn view_backups<'a>(
         let mut list = column![].spacing(8);
         for bk in &app.backups {
             let (kind_lbl, kind_fg, kind_bg) = match bk.kind {
-                BackupKind::McpConfig => ("MCP Config", tokens.accent, tokens.accent_soft),
-                BackupKind::SkillDirectory => ("Skill Dir", tokens.warning, tokens.warning_soft),
+                BackupKind::McpConfig => ("MCP Config", tokens.text_secondary, tokens.bg_recessed),
+                BackupKind::SkillDirectory => ("Skill Dir", tokens.text_secondary, tokens.bg_recessed),
             };
             let local_time = bk
                 .created_at
@@ -146,25 +152,24 @@ pub fn view_backups<'a>(
                 .to_string();
 
             let info = row![
-                agent_brand_badge(&bk.agent_id, tokens, 34.0, false),
+                agent_brand_badge(&bk.agent_id, tokens, 24.0, false),
                 column![
                     row![
-                        container(text(kind_lbl).size(10).font(FONT_MONO).color(kind_fg))
+                        container(mono_text(kind_lbl).size(10).color(kind_fg))
                             .padding([2, 7])
-                            .style(pill_badge_style(kind_bg, kind_fg)),
-                        text(&bk.description)
+                            .style(pill_badge_style(kind_bg, tokens.border_strong)),
+                        ui_text(&bk.description)
                             .size(13)
                             .font(FONT_UI_BOLD)
                             .color(tokens.text_primary),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
-                    text(format!(
+                    mono_text(format!(
                         "{local_time}   ·   {}",
                         bk.original_path.display()
                     ))
                     .size(10)
-                    .font(FONT_MONO)
                     .color(tokens.text_muted),
                 ]
                 .spacing(4)
@@ -177,22 +182,22 @@ pub fn view_backups<'a>(
             let actions = row![
                 button(
                     row![
-                        ui_icon(UiIcon::History, 12.0, tokens.accent_fg),
-                        text(s.btn_restore_backup).size(11).font(FONT_UI_BOLD),
+                        ui_icon(UiIcon::History, 12.0, tokens.text_secondary),
+                        text(s.btn_restore_backup).size(11),
                     ]
                     .spacing(5)
                     .align_y(Alignment::Center),
                 )
-                .padding([6, 12])
-                .style(primary_button_style(tokens))
+                .padding([6, 11])
+                .style(subtle_button_style(tokens, false))
                 .on_press(Message::RestoreBackup(bk.id.clone())),
                 button(ui_icon(UiIcon::External, 13.0, tokens.text_secondary))
                     .padding([6, 8])
                     .style(subtle_button_style(tokens, false))
                     .on_press(Message::OpenPath(bk.backup_path.clone())),
-                button(ui_icon(UiIcon::Trash, 13.0, tokens.danger))
+                button(ui_icon(UiIcon::Trash, 13.0, tokens.text_muted))
                     .padding([6, 8])
-                    .style(danger_button_style(tokens))
+                    .style(ghost_danger_button_style(tokens))
                     .on_press(Message::DeleteBackup(bk.id.clone())),
             ]
             .spacing(6)

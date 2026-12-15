@@ -2,9 +2,10 @@ use crate::app::{MatrixTab, Message, SkillsManagerApp};
 use crate::i18n::Strings;
 use crate::icons::{agent_brand_badge, empty_hub_illustration, ui_icon, UiIcon};
 use crate::theme::{
-    hero_panel_style, kpi_chip, modern_input_style, pill_badge_style, primary_button_style,
-    recessed_track_style, segmented_button_style, status_pill_button_style, subtle_button_style,
-    surface_card_style, thin_scrollable_style, UiTokens, FONT_MONO, FONT_UI_BOLD,
+    hero_panel_style, kpi_chip, modern_input_style, mono_text, pill_badge_style,
+    primary_button_style, recessed_track_style, segmented_button_style, status_pill_button_style,
+    subtle_button_style, surface_card_style, thin_scrollable_style, ui_text, UiTokens,
+    FONT_UI_BOLD,
 };
 use iced::widget::{button, column, container, row, scrollable, text, text_input, Space};
 use iced::{Alignment, Element, Length};
@@ -40,17 +41,22 @@ pub fn view_matrix<'a>(
                         .font(FONT_UI_BOLD)
                         .color(tokens.text_primary),
                     Space::with_width(Length::Fixed(8.0)),
-                    kpi_chip(detected_agents.to_string(), "Agents", tokens.accent, tokens),
+                    kpi_chip(
+                        detected_agents.to_string(),
+                        "Agents",
+                        tokens.text_primary,
+                        tokens,
+                    ),
                     kpi_chip(
                         unique_skills.len().to_string(),
                         "Skills",
-                        tokens.brand_secondary,
+                        tokens.text_primary,
                         tokens,
                     ),
                     kpi_chip(
                         unique_mcps.len().to_string(),
                         "MCP",
-                        tokens.text_secondary,
+                        tokens.text_primary,
                         tokens,
                     ),
                 ]
@@ -62,7 +68,7 @@ pub fn view_matrix<'a>(
             Space::with_width(Length::Fill),
             button(
                 row![
-                    ui_icon(UiIcon::Plus, 13.0, tokens.accent_fg),
+                    ui_icon(UiIcon::Plus, 13.0, tokens.primary_fg),
                     text(s.btn_install_skill.trim_start_matches("+ "))
                         .size(12)
                         .font(FONT_UI_BOLD),
@@ -70,7 +76,7 @@ pub fn view_matrix<'a>(
                 .spacing(6)
                 .align_y(Alignment::Center),
             )
-            .padding([9, 16])
+            .padding([8, 15])
             .style(primary_button_style(tokens))
             .on_press(Message::OpenInstallModal),
         ]
@@ -130,7 +136,7 @@ pub fn view_matrix<'a>(
         container(text(s.matrix_cell_diff.trim_start_matches("◆ ")).size(10).color(tokens.warning))
             .padding([2, 8])
             .style(pill_badge_style(tokens.warning_soft, tokens.warning)),
-        text(s.matrix_legend).size(11).color(tokens.text_muted),
+        ui_text(s.matrix_legend).size(11).color(tokens.text_muted),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -174,7 +180,7 @@ fn view_skills_matrix_grid<'a>(
     if grouped.is_empty() || agents.is_empty() {
         return container(
             column![
-                empty_hub_illustration(300.0),
+                empty_hub_illustration(220.0, tokens),
                 text(s.matrix_empty).size(13).color(tokens.text_secondary),
             ]
             .spacing(14)
@@ -188,7 +194,7 @@ fn view_skills_matrix_grid<'a>(
     }
 
     let skill_col_w = 256.0;
-    let agent_col_w = 110.0;
+    let agent_col_w = 132.0;
 
     let mut header_row = row![
         container(
@@ -205,13 +211,13 @@ fn view_skills_matrix_grid<'a>(
 
     for agent in &agents {
         let col_head = column![
-            agent_brand_badge(&agent.id, tokens, 30.0, false),
-            text(&agent.name)
+            agent_brand_badge(&agent.id, tokens, 22.0, false),
+            ui_text(&agent.name)
                 .size(11)
                 .font(FONT_UI_BOLD)
                 .color(tokens.text_secondary),
         ]
-        .spacing(5)
+        .spacing(6)
         .align_x(Alignment::Center);
 
         header_row = header_row.push(
@@ -251,13 +257,12 @@ fn view_skills_matrix_grid<'a>(
         }
 
         let mut name_col = column![
-            text(&best_source.display_name)
+            ui_text(&best_source.display_name)
                 .size(13)
                 .font(FONT_UI_BOLD)
                 .color(tokens.text_primary),
-            text(&best_source.dir_name)
+            mono_text(&best_source.dir_name)
                 .size(10)
-                .font(FONT_MONO)
                 .color(tokens.text_muted),
         ]
         .spacing(2);
@@ -287,7 +292,7 @@ fn view_skills_matrix_grid<'a>(
                 Some(entry) if !entry.origin.is_read_only() => {
                     if has_diff && entry.content_hash != best_source.content_hash {
                         button(
-                            container(text(s.matrix_cell_diff).size(11))
+                            container(ui_text(s.matrix_cell_diff).size(11))
                                 .width(Length::Fill)
                                 .center_x(Length::Fill),
                         )
@@ -324,7 +329,7 @@ fn view_skills_matrix_grid<'a>(
                         .into()
                     } else {
                         button(
-                            container(text(s.matrix_cell_off).size(11))
+                            container(ui_text(s.matrix_cell_off).size(11))
                                 .width(Length::Fill)
                                 .center_x(Length::Fill),
                         )
@@ -403,7 +408,7 @@ fn view_mcp_matrix_grid<'a>(
     if grouped.is_empty() || agents.is_empty() {
         return container(
             column![
-                empty_hub_illustration(300.0),
+                empty_hub_illustration(220.0, tokens),
                 text(s.mcp_matrix_empty).size(13).color(tokens.text_secondary),
             ]
             .spacing(14)
@@ -417,7 +422,7 @@ fn view_mcp_matrix_grid<'a>(
     }
 
     let name_col_w = 256.0;
-    let agent_col_w = 110.0;
+    let agent_col_w = 132.0;
 
     let mut header_row = row![
         container(
@@ -434,13 +439,13 @@ fn view_mcp_matrix_grid<'a>(
 
     for agent in &agents {
         let col_head = column![
-            agent_brand_badge(&agent.id, tokens, 30.0, false),
-            text(&agent.name)
+            agent_brand_badge(&agent.id, tokens, 22.0, false),
+            ui_text(&agent.name)
                 .size(11)
                 .font(FONT_UI_BOLD)
                 .color(tokens.text_secondary),
         ]
-        .spacing(5)
+        .spacing(6)
         .align_x(Alignment::Center);
         header_row = header_row.push(
             container(col_head)
@@ -470,18 +475,17 @@ fn view_mcp_matrix_grid<'a>(
 
         let name_btn = button(
             column![
-                text(&best.name)
+                ui_text(&best.name)
                     .size(13)
                     .font(FONT_UI_BOLD)
                     .color(tokens.text_primary),
                 container(
-                    text(best.transport.kind_label())
+                    mono_text(best.transport.kind_label())
                         .size(10)
-                        .font(FONT_MONO)
-                        .color(tokens.accent)
+                        .color(tokens.text_secondary)
                 )
                 .padding([1, 6])
-                .style(pill_badge_style(tokens.accent_soft, tokens.accent)),
+                .style(pill_badge_style(tokens.bg_recessed, tokens.border_strong)),
             ]
             .spacing(4),
         )
@@ -516,7 +520,7 @@ fn view_mcp_matrix_grid<'a>(
                 })
                 .into(),
                 Some(entry) => button(
-                    container(text(s.matrix_cell_off).size(11))
+                    container(ui_text(s.matrix_cell_off).size(11))
                         .width(Length::Fill)
                         .center_x(Length::Fill),
                 )

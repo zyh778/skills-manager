@@ -6,9 +6,9 @@ use crate::i18n::Strings;
 use crate::icons::{agent_brand_badge, ui_icon, UiIcon};
 use crate::theme::{
     checkbox_indicator, danger_button_style, divider, ghost_action_button_style, list_well_style,
-    modal_card_style, modern_input_style, pill_badge_style, primary_button_style,
+    modal_card_style, modern_input_style, mono_text, pill_badge_style, primary_button_style,
     recessed_track_style, section_eyebrow, segmented_button_style, selectable_row_style,
-    subtle_button_style, surface_card_style, thin_scrollable_style, truncate_single_line,
+    subtle_button_style, surface_card_style, thin_scrollable_style, truncate_single_line, ui_text,
     UiTokens, FONT_MONO, FONT_UI_BOLD,
 };
 use iced::widget::{
@@ -34,7 +34,7 @@ fn modal_header<'a>(
         .color(tokens.text_primary)]
     .spacing(3);
     if let Some(sub) = subtitle {
-        title_col = title_col.push(text(sub).size(12).color(tokens.accent));
+        title_col = title_col.push(ui_text(sub).size(12).color(tokens.text_secondary));
     }
     left = left.push(title_col);
 
@@ -77,27 +77,31 @@ fn selection_header_bar<'a>(
     row![
         section_eyebrow(title, tokens),
         container(
-            text(format!("{} {selected_count} / {total_count}", s.selected_label))
-                .size(10)
-                .font(FONT_MONO)
-                .color(if selected_count > 0 {
-                    tokens.accent
+            row![
+                text(s.selected_label).size(10).color(if selected_count > 0 {
+                    tokens.text_primary
                 } else {
                     tokens.text_muted
                 }),
+                mono_text(format!("{selected_count} / {total_count}"))
+                    .size(10)
+                    .color(if selected_count > 0 {
+                        tokens.text_primary
+                    } else {
+                        tokens.text_muted
+                    }),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
         )
         .padding([2, 8])
         .style(pill_badge_style(
             if selected_count > 0 {
-                tokens.accent_soft
+                tokens.bg_elevated
             } else {
                 tokens.bg_recessed
             },
-            if selected_count > 0 {
-                tokens.accent
-            } else {
-                tokens.border_strong
-            },
+            tokens.border_strong,
         )),
         Space::with_width(Length::Fill),
         select_all_btn,
@@ -131,7 +135,7 @@ pub fn view_copy_modal<'a>(
                     UiIcon::Globe,
                     12.0,
                     if modal.target_scope == Scope::Global {
-                        tokens.accent
+                        tokens.text_primary
                     } else {
                         tokens.text_muted
                     }
@@ -160,12 +164,12 @@ pub fn view_copy_modal<'a>(
                         UiIcon::Folder,
                         12.0,
                         if active {
-                            tokens.accent
+                            tokens.text_primary
                         } else {
                             tokens.text_muted
                         }
                     ),
-                    text(sc.display_label()).size(12),
+                    ui_text(sc.display_label()).size(12),
                 ]
                 .spacing(5)
                 .align_y(Alignment::Center),
@@ -207,20 +211,19 @@ pub fn view_copy_modal<'a>(
         let check_box = checkbox_indicator(
             tokens,
             checked,
-            ui_icon(UiIcon::Check, 11.0, tokens.accent_fg),
+            ui_icon(UiIcon::Check, 11.0, tokens.primary_fg),
         );
 
         let btn_content = row![
             check_box,
-            agent_brand_badge(&agent.id, tokens, 30.0, false),
+            agent_brand_badge(&agent.id, tokens, 22.0, false),
             column![
-                text(agent.name.clone())
+                ui_text(agent.name.clone())
                     .size(13)
                     .font(FONT_UI_BOLD)
                     .color(tokens.text_primary),
-                text(path_preview)
+                mono_text(path_preview)
                     .size(10)
-                    .font(FONT_MONO)
                     .color(tokens.text_muted),
             ]
             .spacing(2),
@@ -299,23 +302,26 @@ pub fn view_conflict_modal<'a>(
 
     let info_card = container(
         column![
-            text(format!("Skill: {}", conflict.dir_name))
+            ui_text(format!("Skill: {}", conflict.dir_name))
                 .size(14)
                 .font(FONT_UI_BOLD)
                 .color(tokens.text_primary),
-            text(format!(
+            ui_text(format!(
                 "目标 Agent: {} ({})",
                 conflict.target_agent_name, state_hint
             ))
             .size(12)
             .color(tokens.text_secondary),
-            text(format!("目标路径: {}", conflict.target_path.display()))
+            row![
+                text("目标路径:").size(11).color(tokens.text_muted),
+                mono_text(conflict.target_path.display().to_string())
+                    .size(11)
+                    .color(tokens.text_secondary),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            mono_text(format!("SRC {src_short}   ≠   DST {dst_short}"))
                 .size(11)
-                .font(FONT_MONO)
-                .color(tokens.text_muted),
-            text(format!("SRC {src_short}   ≠   DST {dst_short}"))
-                .size(11)
-                .font(FONT_MONO)
                 .color(tokens.warning),
         ]
         .spacing(6),
@@ -415,18 +421,17 @@ pub fn view_delete_modal<'a>(
         divider(tokens),
         container(
             row![
-                agent_brand_badge(&modal.skill.agent_id, tokens, 36.0, false),
+                agent_brand_badge(&modal.skill.agent_id, tokens, 26.0, false),
                 column![
-                    text(format!(
+                    ui_text(format!(
                         "{} ({})",
                         modal.skill.display_name, modal.skill.dir_name
                     ))
                     .size(14)
                     .font(FONT_UI_BOLD)
                     .color(tokens.text_primary),
-                    text(modal.skill.path.display().to_string())
+                    mono_text(modal.skill.path.display().to_string())
                         .size(11)
-                        .font(FONT_MONO)
                         .color(tokens.text_muted),
                 ]
                 .spacing(3),
@@ -499,14 +504,14 @@ pub fn view_install_modal<'a>(
             let indicator = checkbox_indicator(
                 tokens,
                 active,
-                ui_icon(UiIcon::Check, 10.0, tokens.accent_fg),
+                ui_icon(UiIcon::Check, 10.0, tokens.primary_fg),
             );
             r = r.push(
                 button(
                     row![
                         indicator,
-                        agent_brand_badge(&agent.id, tokens, 22.0, false),
-                        text(&agent.name)
+                        agent_brand_badge(&agent.id, tokens, 18.0, false),
+                        ui_text(&agent.name)
                             .size(12)
                             .color(if active {
                                 tokens.text_primary
@@ -539,7 +544,7 @@ pub fn view_install_modal<'a>(
                 row![
                     button(
                         row![
-                            ui_icon(UiIcon::Folder, 13.0, tokens.accent_fg),
+                            ui_icon(UiIcon::Folder, 13.0, tokens.primary_fg),
                             text(s.btn_pick_dir).size(12).font(FONT_UI_BOLD),
                         ]
                         .spacing(6)
@@ -718,7 +723,7 @@ fn push_bundle_selector<'a>(
             let check_box = checkbox_indicator(
                 tokens,
                 checked,
-                ui_icon(UiIcon::Check, 11.0, tokens.accent_fg),
+                ui_icon(UiIcon::Check, 11.0, tokens.primary_fg),
             );
 
             let meta_line = if cand.rel_path == "." || cand.rel_path == cand.dir_name {
@@ -738,19 +743,18 @@ fn push_bundle_selector<'a>(
                     check_box,
                     column![
                         row![
-                            text(&cand.display_name)
+                            ui_text(&cand.display_name)
                                 .size(13)
                                 .font(FONT_UI_BOLD)
                                 .color(tokens.text_primary),
                             Space::with_width(Length::Fill),
-                            text(meta_line)
+                            mono_text(meta_line)
                                 .size(10)
-                                .font(FONT_MONO)
                                 .color(tokens.text_muted),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center),
-                        text(desc_text).size(11).color(tokens.text_secondary),
+                        ui_text(desc_text).size(11).color(tokens.text_secondary),
                     ]
                     .spacing(3)
                     .width(Length::Fill),
@@ -800,7 +804,7 @@ pub fn view_custom_agent_modal<'a>(
     let mut card = column![
         modal_header(
             tokens,
-            Some(agent_brand_badge("custom", tokens, 34.0, false)),
+            Some(agent_brand_badge("custom", tokens, 24.0, false)),
             s.modal_custom_agent_title,
             None,
         ),

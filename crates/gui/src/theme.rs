@@ -1,9 +1,17 @@
 use iced::theme::Palette;
-use iced::widget::{button, container, horizontal_rule, rule, scrollable, text, text_editor, text_input, Space};
+use iced::widget::{
+    button, container, horizontal_rule, rule, scrollable, text, text_editor, text_input, Space,
+};
 use iced::{font, Background, Border, Color, Element, Font, Length, Shadow, Theme, Vector};
 use skills_manager_core::ThemePreference;
 
 // === 字体层次（正文 + 粗体标题 + 技术等宽体） ===
+#[cfg(target_os = "windows")]
+pub const FONT_UI: Font = Font::with_name("Microsoft YaHei UI");
+
+#[cfg(not(target_os = "windows"))]
+pub const FONT_UI: Font = Font::DEFAULT;
+
 #[cfg(target_os = "windows")]
 pub const FONT_UI_BOLD: Font = Font {
     family: font::Family::Name("Microsoft YaHei UI"),
@@ -23,6 +31,20 @@ pub const FONT_MONO: Font = Font::with_name("Consolas");
 
 #[cfg(not(target_os = "windows"))]
 pub const FONT_MONO: Font = Font::MONOSPACE;
+
+/// 支持完整回退链的 UI 文本（防止韩/日/生僻字/符号在 Basic shaping 下出现方块乱码）
+pub fn ui_text<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    text(content)
+        .font(FONT_UI)
+        .shaping(text::Shaping::Advanced)
+}
+
+/// 支持自动中文字体回退的等宽文本（ASCII/数字保持 Consolas，中文路径与符号自动无缝回退）
+pub fn mono_text<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    text(content)
+        .font(FONT_MONO)
+        .shaping(text::Shaping::Advanced)
+}
 
 /// 将多行描述规整为单行并按字符数安全截断，保持卡片呼吸感与扫描节奏
 pub fn truncate_single_line(raw: &str, max_chars: usize) -> String {
@@ -50,8 +72,8 @@ pub fn truncate_single_line(raw: &str, max_chars: usize) -> String {
     }
 }
 
-/// "Ink & Ember Workbench"（墨韵与炽炭）三层现代设计令牌体系
-/// 温暖黑曜石 / 暖纸张基底 + 炽炭橙主强调 + 矿石青辅助强调，告别千篇一律的冷蓝灰
+/// "Quiet Slate Workbench"（静墨工坊）克制中性设计令牌体系
+/// 低饱和中性石墨/暖白层次 + 单色高对比主操作 + 克制钢蓝焦点色，告别荧光与刺眼色块
 #[derive(Debug, Clone, Copy)]
 pub struct UiTokens {
     pub is_dark: bool,
@@ -70,14 +92,14 @@ pub struct UiTokens {
     pub text_primary: Color,
     pub text_secondary: Color,
     pub text_muted: Color,
-    // 品牌与语义色
+    // 单色高对比主按钮令牌（简洁大方，无荧光发光）
+    pub primary_bg: Color,
+    pub primary_hover: Color,
+    pub primary_fg: Color,
+    // 克制强调色（仅用于输入框焦点与极简状态提示）
     pub accent: Color,
-    pub accent_hover: Color,
-    pub accent_fg: Color,
     pub accent_soft: Color,
-    pub accent_border: Color,
-    pub brand_secondary: Color,
-    pub brand_secondary_soft: Color,
+    // 低饱和语义状态色
     pub success: Color,
     pub success_soft: Color,
     pub warning: Color,
@@ -89,69 +111,65 @@ pub struct UiTokens {
 }
 
 impl UiTokens {
-    /// Sumi Obsidian — 温润黑曜石暗色工作台
+    /// Graphite Studio — 克制中性石墨暗色工作台
     pub fn dark() -> Self {
         Self {
             is_dark: true,
-            bg_canvas: Color::from_rgb8(17, 16, 14),
-            bg_sidebar: Color::from_rgb8(22, 20, 17),
-            bg_surface: Color::from_rgb8(29, 26, 22),
-            bg_elevated: Color::from_rgb8(38, 34, 29),
-            bg_recessed: Color::from_rgb8(14, 13, 11),
-            bg_hover: Color::from_rgb8(44, 39, 33),
-            border: Color::from_rgb8(50, 45, 38),
-            border_subtle: Color::from_rgb8(36, 32, 27),
-            border_strong: Color::from_rgb8(74, 66, 56),
-            text_primary: Color::from_rgb8(243, 239, 230),
-            text_secondary: Color::from_rgb8(184, 175, 160),
-            text_muted: Color::from_rgb8(126, 118, 106),
-            accent: Color::from_rgb8(240, 116, 56),
-            accent_hover: Color::from_rgb8(250, 138, 82),
-            accent_fg: Color::from_rgb8(20, 16, 13),
-            accent_soft: Color::from_rgba8(240, 116, 56, 0.14),
-            accent_border: Color::from_rgba8(240, 116, 56, 0.42),
-            brand_secondary: Color::from_rgb8(84, 179, 157),
-            brand_secondary_soft: Color::from_rgba8(84, 179, 157, 0.14),
-            success: Color::from_rgb8(84, 179, 157),
-            success_soft: Color::from_rgba8(84, 179, 157, 0.13),
-            warning: Color::from_rgb8(229, 169, 60),
-            warning_soft: Color::from_rgba8(229, 169, 60, 0.14),
-            danger: Color::from_rgb8(224, 93, 86),
-            danger_soft: Color::from_rgba8(224, 93, 86, 0.14),
-            shadow_color: Color::from_rgba8(0, 0, 0, 0.42),
+            bg_canvas: Color::from_rgb8(17, 18, 20),
+            bg_sidebar: Color::from_rgb8(21, 22, 25),
+            bg_surface: Color::from_rgb8(26, 28, 32),
+            bg_elevated: Color::from_rgb8(35, 38, 44),
+            bg_recessed: Color::from_rgb8(13, 14, 16),
+            bg_hover: Color::from_rgb8(38, 41, 48),
+            border: Color::from_rgb8(42, 45, 52),
+            border_subtle: Color::from_rgb8(32, 35, 41),
+            border_strong: Color::from_rgb8(60, 65, 75),
+            text_primary: Color::from_rgb8(236, 238, 242),
+            text_secondary: Color::from_rgb8(165, 171, 182),
+            text_muted: Color::from_rgb8(130, 137, 150),
+            primary_bg: Color::from_rgb8(232, 235, 240),
+            primary_hover: Color::from_rgb8(246, 247, 250),
+            primary_fg: Color::from_rgb8(18, 20, 24),
+            accent: Color::from_rgb8(123, 160, 212),
+            accent_soft: Color::from_rgba8(123, 160, 212, 0.11),
+            success: Color::from_rgb8(105, 176, 142),
+            success_soft: Color::from_rgba8(105, 176, 142, 0.10),
+            warning: Color::from_rgb8(204, 161, 98),
+            warning_soft: Color::from_rgba8(204, 161, 98, 0.10),
+            danger: Color::from_rgb8(212, 114, 110),
+            danger_soft: Color::from_rgba8(212, 114, 110, 0.10),
+            shadow_color: Color::from_rgba8(0, 0, 0, 0.24),
         }
     }
 
-    /// Warm Vellum Studio — 暖棉纸亮色工坊
+    /// Alabaster Studio — 清爽纸感亮色工作台
     pub fn light() -> Self {
         Self {
             is_dark: false,
-            bg_canvas: Color::from_rgb8(244, 240, 232),
-            bg_sidebar: Color::from_rgb8(235, 229, 218),
-            bg_surface: Color::from_rgb8(252, 250, 245),
-            bg_elevated: Color::from_rgb8(255, 254, 250),
-            bg_recessed: Color::from_rgb8(228, 221, 209),
-            bg_hover: Color::from_rgb8(232, 225, 213),
-            border: Color::from_rgb8(214, 205, 190),
-            border_subtle: Color::from_rgb8(225, 218, 205),
-            border_strong: Color::from_rgb8(184, 173, 155),
-            text_primary: Color::from_rgb8(28, 25, 21),
-            text_secondary: Color::from_rgb8(84, 77, 67),
-            text_muted: Color::from_rgb8(133, 124, 110),
-            accent: Color::from_rgb8(209, 83, 30),
-            accent_hover: Color::from_rgb8(186, 70, 22),
-            accent_fg: Color::from_rgb8(255, 252, 247),
-            accent_soft: Color::from_rgba8(209, 83, 30, 0.11),
-            accent_border: Color::from_rgba8(209, 83, 30, 0.34),
-            brand_secondary: Color::from_rgb8(42, 140, 120),
-            brand_secondary_soft: Color::from_rgba8(42, 140, 120, 0.11),
-            success: Color::from_rgb8(42, 140, 120),
-            success_soft: Color::from_rgba8(42, 140, 120, 0.11),
-            warning: Color::from_rgb8(184, 125, 20),
-            warning_soft: Color::from_rgba8(184, 125, 20, 0.12),
-            danger: Color::from_rgb8(198, 63, 56),
-            danger_soft: Color::from_rgba8(198, 63, 56, 0.11),
-            shadow_color: Color::from_rgba8(28, 25, 21, 0.08),
+            bg_canvas: Color::from_rgb8(245, 246, 248),
+            bg_sidebar: Color::from_rgb8(236, 238, 242),
+            bg_surface: Color::from_rgb8(255, 255, 255),
+            bg_elevated: Color::from_rgb8(240, 242, 246),
+            bg_recessed: Color::from_rgb8(232, 235, 240),
+            bg_hover: Color::from_rgb8(229, 232, 238),
+            border: Color::from_rgb8(220, 224, 232),
+            border_subtle: Color::from_rgb8(230, 233, 239),
+            border_strong: Color::from_rgb8(194, 200, 212),
+            text_primary: Color::from_rgb8(22, 24, 29),
+            text_secondary: Color::from_rgb8(76, 83, 96),
+            text_muted: Color::from_rgb8(106, 114, 128),
+            primary_bg: Color::from_rgb8(24, 26, 32),
+            primary_hover: Color::from_rgb8(43, 47, 56),
+            primary_fg: Color::from_rgb8(250, 251, 252),
+            accent: Color::from_rgb8(54, 94, 153),
+            accent_soft: Color::from_rgba8(54, 94, 153, 0.08),
+            success: Color::from_rgb8(45, 125, 89),
+            success_soft: Color::from_rgba8(45, 125, 89, 0.09),
+            warning: Color::from_rgb8(154, 107, 36),
+            warning_soft: Color::from_rgba8(154, 107, 36, 0.09),
+            danger: Color::from_rgb8(184, 66, 62),
+            danger_soft: Color::from_rgba8(184, 66, 62, 0.09),
+            shadow_color: Color::from_rgba8(15, 20, 30, 0.05),
         }
     }
 
@@ -171,9 +189,9 @@ impl UiTokens {
 
     pub fn iced_theme(self) -> Theme {
         let name = if self.is_dark {
-            "Ink & Ember Dark"
+            "Quiet Slate Dark"
         } else {
-            "Warm Vellum Light"
+            "Alabaster Light"
         };
         Theme::custom(
             name.to_string(),
@@ -188,7 +206,7 @@ impl UiTokens {
     }
 }
 
-/// 极细暖色调分割线（替代 Iced 默认生硬灰线）
+/// 极细分割线
 pub fn divider<'a, M: 'a>(tokens: UiTokens) -> Element<'a, M> {
     horizontal_rule(1)
         .style(move |_| rule::Style {
@@ -200,7 +218,7 @@ pub fn divider<'a, M: 'a>(tokens: UiTokens) -> Element<'a, M> {
         .into()
 }
 
-/// 统一的柔和区块小标题
+/// 统一的柔和区块小标题 / 表单标签
 pub fn section_eyebrow<'a, M: 'a>(label: &'a str, tokens: UiTokens) -> Element<'a, M> {
     text(label)
         .size(11)
@@ -209,7 +227,7 @@ pub fn section_eyebrow<'a, M: 'a>(label: &'a str, tokens: UiTokens) -> Element<'
         .into()
 }
 
-/// 统一的实心触感复选框（选中为炽炭橙实底 + 高对比度对勾；未选中为凹槽线框）
+/// 统一的克制实心复选框（选中为单色高对比底 + 清晰对勾；未选中为精致线框）
 pub fn checkbox_indicator<'a, M: 'a>(
     tokens: UiTokens,
     checked: bool,
@@ -220,31 +238,31 @@ pub fn checkbox_indicator<'a, M: 'a>(
     } else {
         Space::with_width(Length::Fixed(11.0)).into()
     })
-    .width(Length::Fixed(18.0))
-    .height(Length::Fixed(18.0))
-    .center_x(Length::Fixed(18.0))
-    .center_y(Length::Fixed(18.0))
+    .width(Length::Fixed(17.0))
+    .height(Length::Fixed(17.0))
+    .center_x(Length::Fixed(17.0))
+    .center_y(Length::Fixed(17.0))
     .style(move |_| container::Style {
         background: Some(Background::Color(if checked {
-            tokens.accent
+            tokens.primary_bg
         } else {
             tokens.bg_recessed
         })),
         border: Border {
             color: if checked {
-                tokens.accent
+                tokens.primary_bg
             } else {
                 tokens.border_strong
             },
             width: 1.0,
-            radius: 5.0.into(),
+            radius: 4.5.into(),
         },
         ..Default::default()
     })
     .into()
 }
 
-/// 精密仪器风格 KPI 遥测标签（等宽数字 + 说明）
+/// 简洁数字统计芯片（等宽数字 + 克制标签）
 pub fn kpi_chip<'a, M: 'a>(
     value: String,
     label: &'a str,
@@ -253,19 +271,19 @@ pub fn kpi_chip<'a, M: 'a>(
 ) -> Element<'a, M> {
     container(
         iced::widget::row![
-            text(value).size(12).font(FONT_MONO).color(value_color),
+            mono_text(value).size(12).color(value_color),
             text(label).size(11).color(tokens.text_muted),
         ]
         .spacing(5)
         .align_y(iced::Alignment::Center),
     )
-    .padding([4, 9])
+    .padding([3, 9])
     .style(move |_| container::Style {
         background: Some(Background::Color(tokens.bg_recessed)),
         border: Border {
             color: tokens.border_subtle,
             width: 1.0,
-            radius: 7.0.into(),
+            radius: 6.0.into(),
         },
         ..Default::default()
     })
@@ -293,17 +311,21 @@ pub fn surface_card_style(tokens: UiTokens, selected: bool) -> impl Fn(&Theme) -
         })),
         border: Border {
             color: if selected {
-                tokens.accent_border
+                tokens.border_strong
             } else {
                 tokens.border
             },
-            width: if selected { 1.5 } else { 1.0 },
-            radius: 11.0.into(),
+            width: 1.0,
+            radius: 10.0.into(),
         },
-        shadow: Shadow {
-            color: tokens.shadow_color,
-            offset: Vector::new(0.0, if selected { 3.0 } else { 1.5 }),
-            blur_radius: if selected { 14.0 } else { 6.0 },
+        shadow: if tokens.is_dark {
+            Shadow::default()
+        } else {
+            Shadow {
+                color: tokens.shadow_color,
+                offset: Vector::new(0.0, 1.0),
+                blur_radius: 4.0,
+            }
         },
         ..Default::default()
     }
@@ -315,12 +337,16 @@ pub fn hero_panel_style(tokens: UiTokens) -> impl Fn(&Theme) -> container::Style
         border: Border {
             color: tokens.border,
             width: 1.0,
-            radius: 13.0.into(),
+            radius: 12.0.into(),
         },
-        shadow: Shadow {
-            color: tokens.shadow_color,
-            offset: Vector::new(0.0, 2.0),
-            blur_radius: 12.0,
+        shadow: if tokens.is_dark {
+            Shadow::default()
+        } else {
+            Shadow {
+                color: tokens.shadow_color,
+                offset: Vector::new(0.0, 1.5),
+                blur_radius: 6.0,
+            }
         },
         ..Default::default()
     }
@@ -332,16 +358,16 @@ pub fn modal_card_style(tokens: UiTokens) -> impl Fn(&Theme) -> container::Style
         border: Border {
             color: tokens.border_strong,
             width: 1.0,
-            radius: 16.0.into(),
+            radius: 14.0.into(),
         },
         shadow: Shadow {
             color: if tokens.is_dark {
-                Color::from_rgba8(0, 0, 0, 0.68)
+                Color::from_rgba8(0, 0, 0, 0.58)
             } else {
-                Color::from_rgba8(28, 25, 21, 0.18)
+                Color::from_rgba8(15, 20, 30, 0.14)
             },
-            offset: Vector::new(0.0, 16.0),
-            blur_radius: 42.0,
+            offset: Vector::new(0.0, 14.0),
+            blur_radius: 36.0,
         },
         ..Default::default()
     }
@@ -353,7 +379,7 @@ pub fn list_well_style(tokens: UiTokens) -> impl Fn(&Theme) -> container::Style 
         border: Border {
             color: tokens.border_subtle,
             width: 1.0,
-            radius: 11.0.into(),
+            radius: 10.0.into(),
         },
         ..Default::default()
     }
@@ -365,7 +391,7 @@ pub fn recessed_track_style(tokens: UiTokens) -> impl Fn(&Theme) -> container::S
         border: Border {
             color: tokens.border_subtle,
             width: 1.0,
-            radius: 9.0.into(),
+            radius: 8.0.into(),
         },
         ..Default::default()
     }
@@ -382,14 +408,14 @@ pub fn drawer_style(tokens: UiTokens) -> impl Fn(&Theme) -> container::Style {
         shadow: Shadow {
             color: tokens.shadow_color,
             offset: Vector::new(-4.0, 0.0),
-            blur_radius: 20.0,
+            blur_radius: 16.0,
         },
         ..Default::default()
     }
 }
 
 pub fn badge_style(bg: Color, fg: Color) -> impl Fn(&Theme) -> container::Style {
-    let border_col = Color { a: 0.30, ..fg };
+    let border_col = Color { a: 0.22, ..fg };
     move |_| container::Style {
         background: Some(Background::Color(bg)),
         border: Border {
@@ -402,7 +428,7 @@ pub fn badge_style(bg: Color, fg: Color) -> impl Fn(&Theme) -> container::Style 
 }
 
 pub fn pill_badge_style(bg: Color, fg: Color) -> impl Fn(&Theme) -> container::Style {
-    let border_col = Color { a: 0.24, ..fg };
+    let border_col = Color { a: 0.18, ..fg };
     move |_| container::Style {
         background: Some(Background::Color(bg)),
         border: Border {
@@ -414,7 +440,7 @@ pub fn pill_badge_style(bg: Color, fg: Color) -> impl Fn(&Theme) -> container::S
     }
 }
 
-/// 侧边栏与行内可点击项风格
+/// 侧边栏与行内可点击项风格（克制中性高亮，无荧光底框）
 pub fn nav_button_style(
     tokens: UiTokens,
     active: bool,
@@ -422,7 +448,7 @@ pub fn nav_button_style(
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered);
         let bg = if active {
-            tokens.accent_soft
+            tokens.bg_elevated
         } else if hovered {
             tokens.bg_hover
         } else {
@@ -437,7 +463,7 @@ pub fn nav_button_style(
             },
             border: Border {
                 color: if active {
-                    tokens.accent_border
+                    tokens.border_strong
                 } else {
                     Color::TRANSPARENT
                 },
@@ -449,7 +475,7 @@ pub fn nav_button_style(
     }
 }
 
-/// 弹窗列表可选候选项卡片样式（清晰区分未选/悬停/已选）
+/// 弹窗列表可选候选项卡片样式
 pub fn selectable_row_style(
     tokens: UiTokens,
     checked: bool,
@@ -468,14 +494,14 @@ pub fn selectable_row_style(
             text_color: tokens.text_primary,
             border: Border {
                 color: if checked {
-                    tokens.accent_border
+                    tokens.border_strong
                 } else if hovered {
                     tokens.border_strong
                 } else {
                     tokens.border_subtle
                 },
                 width: 1.0,
-                radius: 9.0.into(),
+                radius: 8.0.into(),
             },
             ..Default::default()
         }
@@ -511,13 +537,14 @@ pub fn segmented_button_style(
                     Color::TRANSPARENT
                 },
                 width: if active { 1.0 } else { 0.0 },
-                radius: 7.0.into(),
+                radius: 6.0.into(),
             },
             ..Default::default()
         }
     }
 }
 
+/// 通用简洁中性按钮（列表行内动作、工具栏次级操作、筛选开关）
 pub fn subtle_button_style(
     tokens: UiTokens,
     active: bool,
@@ -528,7 +555,7 @@ pub fn subtle_button_style(
         let bg = if disabled {
             tokens.bg_recessed
         } else if active {
-            tokens.accent_soft
+            tokens.bg_elevated
         } else if hovered {
             tokens.bg_hover
         } else {
@@ -538,9 +565,7 @@ pub fn subtle_button_style(
             background: Some(Background::Color(bg)),
             text_color: if disabled {
                 tokens.text_muted
-            } else if active {
-                tokens.accent
-            } else if hovered {
+            } else if active || hovered {
                 tokens.text_primary
             } else {
                 tokens.text_secondary
@@ -548,22 +573,20 @@ pub fn subtle_button_style(
             border: Border {
                 color: if disabled {
                     tokens.border_subtle
-                } else if active {
-                    tokens.accent_border
-                } else if hovered {
+                } else if active || hovered {
                     tokens.border_strong
                 } else {
                     tokens.border
                 },
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: 7.0.into(),
             },
             ..Default::default()
         }
     }
 }
 
-/// 轻量化内联快捷按钮（全选 / 取消全选等次级控制，不与主操作争抢视觉焦点）
+/// 轻量化内联快捷按钮（全选 / 取消全选 / 弹窗关闭）
 pub fn ghost_action_button_style(
     tokens: UiTokens,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
@@ -582,7 +605,7 @@ pub fn ghost_action_button_style(
                     ..tokens.text_muted
                 }
             } else if hovered {
-                tokens.accent
+                tokens.text_primary
             } else {
                 tokens.text_secondary
             },
@@ -600,18 +623,19 @@ pub fn ghost_action_button_style(
     }
 }
 
+/// 简洁大方的高对比单色主操作按钮（无荧光橙、无彩色光晕）
 pub fn primary_button_style(
     tokens: UiTokens,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let bg = match status {
-            button::Status::Hovered => tokens.accent_hover,
+            button::Status::Hovered => tokens.primary_hover,
             button::Status::Disabled => tokens.bg_elevated,
-            _ => tokens.accent,
+            _ => tokens.primary_bg,
         };
         let text_color = match status {
             button::Status::Disabled => tokens.text_muted,
-            _ => tokens.accent_fg,
+            _ => tokens.primary_fg,
         };
         button::Style {
             background: Some(Background::Color(bg)),
@@ -619,28 +643,52 @@ pub fn primary_button_style(
             border: Border {
                 color: match status {
                     button::Status::Disabled => tokens.border,
-                    button::Status::Hovered => tokens.accent_hover,
-                    _ => tokens.accent,
+                    button::Status::Hovered => tokens.primary_hover,
+                    _ => tokens.primary_bg,
                 },
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: 7.0.into(),
             },
-            shadow: if matches!(status, button::Status::Disabled) {
-                Shadow::default()
-            } else {
-                Shadow {
-                    color: Color {
-                        a: if tokens.is_dark { 0.25 } else { 0.16 },
-                        ..tokens.accent
-                    },
-                    offset: Vector::new(0.0, 2.0),
-                    blur_radius: 8.0,
-                }
-            },
+            shadow: Shadow::default(),
         }
     }
 }
 
+/// 列表行内危险图标按钮（常态与中性按钮保持静谧统一，仅在悬停时柔和显现警示红）
+pub fn ghost_danger_button_style(
+    tokens: UiTokens,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered);
+        button::Style {
+            background: Some(Background::Color(if hovered {
+                tokens.danger_soft
+            } else {
+                tokens.bg_surface
+            })),
+            text_color: if hovered {
+                tokens.danger
+            } else {
+                tokens.text_muted
+            },
+            border: Border {
+                color: if hovered {
+                    Color {
+                        a: 0.45,
+                        ..tokens.danger
+                    }
+                } else {
+                    tokens.border
+                },
+                width: 1.0,
+                radius: 7.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// 明确破坏性确认按钮（用于删除确认弹窗等单一危险动作）
 pub fn danger_button_style(
     tokens: UiTokens,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
@@ -653,7 +701,7 @@ pub fn danger_button_style(
                 tokens.danger_soft
             })),
             text_color: if hovered {
-                Color::from_rgb8(255, 252, 247)
+                Color::from_rgb8(252, 252, 252)
             } else {
                 tokens.danger
             },
@@ -662,39 +710,39 @@ pub fn danger_button_style(
                     tokens.danger
                 } else {
                     Color {
-                        a: 0.28,
+                        a: 0.30,
                         ..tokens.danger
                     }
                 },
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: 7.0.into(),
             },
             ..Default::default()
         }
     }
 }
 
+/// 克制状态单元格按钮（用于跨 Agent 矩阵已启用/有差异单元格，低饱和不刺眼）
 pub fn status_pill_button_style(
     fg: Color,
     bg_soft: Color,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered);
+        let hover_bg = Color {
+            a: (bg_soft.a * 2.0).min(0.24),
+            ..fg
+        };
         button::Style {
-            background: Some(Background::Color(if hovered { fg } else { bg_soft })),
-            text_color: if hovered {
-                Color::from_rgb8(17, 15, 13)
-            } else {
-                fg
-            },
+            background: Some(Background::Color(if hovered { hover_bg } else { bg_soft })),
+            text_color: fg,
             border: Border {
-                color: if hovered {
-                    fg
-                } else {
-                    Color { a: 0.26, ..fg }
+                color: Color {
+                    a: if hovered { 0.48 } else { 0.20 },
+                    ..fg
                 },
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: 7.0.into(),
             },
             ..Default::default()
         }
@@ -762,9 +810,9 @@ pub fn thin_scrollable_style(
         let mut style = scrollable::default(theme, status);
         let rail_scroller = Color {
             a: if matches!(status, scrollable::Status::Active) {
-                0.30
+                0.28
             } else {
-                0.62
+                0.56
             },
             ..tokens.border_strong
         };

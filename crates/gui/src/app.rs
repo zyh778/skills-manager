@@ -2,11 +2,11 @@ use crate::i18n::Strings;
 use crate::icons::{agent_brand_badge, app_logo_image, empty_hub_illustration, ui_icon, UiIcon};
 use crate::theme::{
     badge_style, checkbox_indicator, danger_button_style, divider, drawer_style,
-    ghost_action_button_style, hero_panel_style, kpi_chip, modern_input_style, nav_button_style,
-    pill_badge_style, primary_button_style, recessed_track_style, section_eyebrow,
-    segmented_button_style, sidebar_style, status_pill_button_style, subtle_button_style,
-    surface_card_style, thin_scrollable_style, truncate_single_line, UiTokens, FONT_MONO,
-    FONT_UI_BOLD,
+    ghost_action_button_style, ghost_danger_button_style, hero_panel_style, kpi_chip,
+    modern_input_style, mono_text, nav_button_style, pill_badge_style, primary_button_style,
+    recessed_track_style, section_eyebrow, segmented_button_style, sidebar_style,
+    subtle_button_style, surface_card_style, thin_scrollable_style, truncate_single_line, ui_text,
+    UiTokens, FONT_UI, FONT_UI_BOLD,
 };
 use crate::views::{backups, matrix, mcp, modals};
 use iced::futures::SinkExt;
@@ -14,7 +14,7 @@ use iced::widget::{
     button, column, container, markdown, row, scrollable, text, text_editor, text_input, tooltip,
     Space,
 };
-use iced::{Alignment, Background, Border, Element, Length, Subscription, Task, Theme};
+use iced::{Alignment, Element, Length, Subscription, Task, Theme};
 use skills_manager_core::{
     AppSettings, BackupEntry, ConflictResolution, CopyOutcome, CoreEngine, CustomAgentSpec,
     Language, McpFormat, McpProbeResult, McpServerEntry, McpToggleCapability, McpTransport, Scope,
@@ -1977,15 +1977,14 @@ impl SkillsManagerApp {
         let total_mcp = self.snapshot.mcp_servers.len();
 
         let header = row![
-            app_logo_image(38.0),
+            app_logo_image(34.0),
             column![
                 text("Skills Manager")
-                    .size(16)
+                    .size(15)
                     .font(FONT_UI_BOLD)
                     .color(tokens.text_primary),
-                text(format!("{detected_count} Agents · {total_skills}S · {total_mcp}M"))
+                mono_text(format!("{detected_count} Agents · {total_skills}S · {total_mcp}M"))
                     .size(10)
-                    .font(FONT_MONO)
                     .color(tokens.text_muted),
             ]
             .spacing(2),
@@ -2009,22 +2008,26 @@ impl SkillsManagerApp {
             row![
                 button(
                     row![
-                        ui_icon(
+                        container(ui_icon(
                             UiIcon::Globe,
-                            13.0,
+                            14.0,
                             if self.active_scope == Scope::Global {
-                                tokens.accent
+                                tokens.text_primary
                             } else {
                                 tokens.text_muted
                             }
-                        ),
+                        ))
+                        .width(Length::Fixed(18.0))
+                        .height(Length::Fixed(18.0))
+                        .center_x(Length::Fixed(18.0))
+                        .center_y(Length::Fixed(18.0)),
                         text(s.scope_global).size(12),
                     ]
-                    .spacing(6)
+                    .spacing(7)
                     .align_y(Alignment::Center),
                 )
                 .width(Length::Fill)
-                .padding([6, 9])
+                .padding([6, 10])
                 .style(nav_button_style(tokens, self.active_scope == Scope::Global))
                 .on_press(Message::SelectScope(Scope::Global)),
                 button(
@@ -2051,22 +2054,26 @@ impl SkillsManagerApp {
                 row![
                     button(
                         row![
-                            ui_icon(
+                            container(ui_icon(
                                 UiIcon::Folder,
-                                13.0,
+                                14.0,
                                 if active {
-                                    tokens.accent
+                                    tokens.text_primary
                                 } else {
                                     tokens.text_muted
                                 }
-                            ),
-                            text(label).size(12),
+                            ))
+                            .width(Length::Fixed(18.0))
+                            .height(Length::Fixed(18.0))
+                            .center_x(Length::Fixed(18.0))
+                            .center_y(Length::Fixed(18.0)),
+                            ui_text(label).size(12),
                         ]
-                        .spacing(6)
+                        .spacing(7)
                         .align_y(Alignment::Center),
                     )
                     .width(Length::Fill)
-                    .padding([5, 9])
+                    .padding([5, 10])
                     .style(nav_button_style(tokens, active))
                     .on_press(Message::SelectScope(scope)),
                     tooltip(
@@ -2087,47 +2094,55 @@ impl SkillsManagerApp {
 
         let matrix_btn = button(
             row![
-                ui_icon(
+                container(ui_icon(
                     UiIcon::Grid,
-                    14.0,
+                    15.0,
                     if self.nav == MainNav::Matrix {
-                        tokens.accent
+                        tokens.text_primary
                     } else {
                         tokens.text_muted
                     }
-                ),
+                ))
+                .width(Length::Fixed(18.0))
+                .height(Length::Fixed(18.0))
+                .center_x(Length::Fixed(18.0))
+                .center_y(Length::Fixed(18.0)),
                 text(s.nav_matrix)
                     .size(13)
                     .font(if self.nav == MainNav::Matrix {
                         FONT_UI_BOLD
                     } else {
-                        iced::Font::DEFAULT
+                        FONT_UI
                     }),
             ]
             .spacing(9)
             .align_y(Alignment::Center),
         )
         .width(Length::Fill)
-        .padding([8, 10])
+        .padding([7, 10])
         .style(nav_button_style(tokens, self.nav == MainNav::Matrix))
         .on_press(Message::SelectNav(MainNav::Matrix));
 
         let mut backups_row = row![
-            ui_icon(
+            container(ui_icon(
                 UiIcon::History,
-                14.0,
+                15.0,
                 if self.nav == MainNav::Backups {
-                    tokens.accent
+                    tokens.text_primary
                 } else {
                     tokens.text_muted
                 }
-            ),
+            ))
+            .width(Length::Fixed(18.0))
+            .height(Length::Fixed(18.0))
+            .center_x(Length::Fixed(18.0))
+            .center_y(Length::Fixed(18.0)),
             text(s.nav_backups)
                 .size(13)
                 .font(if self.nav == MainNav::Backups {
                     FONT_UI_BOLD
                 } else {
-                    iced::Font::DEFAULT
+                    FONT_UI
                 }),
             Space::with_width(Length::Fill),
         ]
@@ -2137,23 +2152,22 @@ impl SkillsManagerApp {
         if !self.backups.is_empty() {
             backups_row = backups_row.push(
                 container(
-                    text(self.backups.len().to_string())
+                    mono_text(self.backups.len().to_string())
                         .size(10)
-                        .font(FONT_MONO)
-                        .color(tokens.text_secondary),
+                        .color(tokens.text_muted),
                 )
                 .padding([1, 6])
-                .style(pill_badge_style(tokens.bg_elevated, tokens.border_strong)),
+                .style(pill_badge_style(tokens.bg_recessed, tokens.border_strong)),
             );
         }
 
         let backups_btn = button(backups_row)
             .width(Length::Fill)
-            .padding([8, 10])
+            .padding([7, 10])
             .style(nav_button_style(tokens, self.nav == MainNav::Backups))
             .on_press(Message::SelectNav(MainNav::Backups));
 
-        let mut agents_list = column![].spacing(4);
+        let mut agents_list = column![].spacing(3);
         let visible_agents: Vec<_> = self
             .snapshot
             .agents
@@ -2179,32 +2193,11 @@ impl SkillsManagerApp {
                     .count();
                 let active = matches!(&self.nav, MainNav::Agent(id) if id == &agent.id);
 
-                let active_bar = container(Space::with_width(Length::Fixed(3.0)))
-                    .width(Length::Fixed(3.0))
-                    .height(Length::Fixed(18.0))
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(if active {
-                            tokens.accent
-                        } else {
-                            iced::Color::TRANSPARENT
-                        })),
-                        border: Border {
-                            radius: 999.0.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    });
-
                 let mut label_row = row![
-                    active_bar,
-                    agent_brand_badge(&agent.id, tokens, 26.0, false),
-                    text(&agent.name)
+                    agent_brand_badge(&agent.id, tokens, 18.0, false),
+                    ui_text(&agent.name)
                         .size(13)
-                        .font(if active {
-                            FONT_UI_BOLD
-                        } else {
-                            iced::Font::DEFAULT
-                        })
+                        .font(if active { FONT_UI_BOLD } else { FONT_UI })
                         .color(if active {
                             tokens.text_primary
                         } else {
@@ -2212,7 +2205,7 @@ impl SkillsManagerApp {
                         }),
                     Space::with_width(Length::Fill),
                 ]
-                .spacing(8)
+                .spacing(9)
                 .align_y(Alignment::Center);
 
                 if skill_count > 0 || mcp_count > 0 {
@@ -2225,11 +2218,10 @@ impl SkillsManagerApp {
                     };
                     label_row = label_row.push(
                         container(
-                            text(count_str)
+                            mono_text(count_str)
                                 .size(10)
-                                .font(FONT_MONO)
                                 .color(if active {
-                                    tokens.accent
+                                    tokens.text_secondary
                                 } else {
                                     tokens.text_muted
                                 }),
@@ -2237,15 +2229,11 @@ impl SkillsManagerApp {
                         .padding([2, 7])
                         .style(pill_badge_style(
                             if active {
-                                tokens.accent_soft
+                                tokens.bg_surface
                             } else {
                                 tokens.bg_recessed
                             },
-                            if active {
-                                tokens.accent
-                            } else {
-                                tokens.border_strong
-                            },
+                            tokens.border_strong,
                         )),
                     );
                 }
@@ -2253,7 +2241,7 @@ impl SkillsManagerApp {
                 agents_list = agents_list.push(
                     button(label_row)
                         .width(Length::Fill)
-                        .padding([6, 8])
+                        .padding([7, 10])
                         .style(nav_button_style(tokens, active))
                         .on_press(Message::SelectNav(MainNav::Agent(agent.id.clone()))),
                 );
@@ -2274,7 +2262,7 @@ impl SkillsManagerApp {
             divider(tokens),
             button(
                 row![
-                    ui_icon(UiIcon::Plus, 13.0, tokens.accent),
+                    ui_icon(UiIcon::Plus, 13.0, tokens.text_secondary),
                     text(s.add_custom_agent.trim_start_matches("+ ")).size(12),
                 ]
                 .spacing(6)
@@ -2285,7 +2273,7 @@ impl SkillsManagerApp {
             .style(subtle_button_style(tokens, false))
             .on_press(Message::OpenCustomAgentModal),
             row![
-                button(text(lang_label).size(11).font(FONT_MONO))
+                button(ui_text(lang_label).size(11))
                     .padding([5, 9])
                     .style(subtle_button_style(tokens, false))
                     .on_press(Message::ToggleLanguage),
@@ -2319,9 +2307,8 @@ impl SkillsManagerApp {
                 section_eyebrow(s.nav_agents, tokens),
                 Space::with_width(Length::Fill),
                 container(
-                    text(detected_count.to_string())
+                    mono_text(detected_count.to_string())
                         .size(10)
-                        .font(FONT_MONO)
                         .color(tokens.text_muted),
                 )
                 .padding([1, 7])
@@ -2372,16 +2359,16 @@ impl SkillsManagerApp {
             root = root.push(
                 container(
                     row![
-                        text(banner).size(12).color(fg),
+                        ui_text(banner).size(12).color(fg),
                         Space::with_width(Length::Fill),
-                        button(text("×").size(12))
-                            .padding([1, 6])
-                            .style(subtle_button_style(tokens, false))
+                        button(ui_icon(UiIcon::X, 11.0, fg))
+                            .padding([4, 6])
+                            .style(ghost_action_button_style(tokens))
                             .on_press(Message::DismissBanner),
                     ]
                     .align_y(Alignment::Center),
                 )
-                .padding([6, 12])
+                .padding([7, 12])
                 .width(Length::Fill)
                 .style(badge_style(bg, fg)),
             );
@@ -2409,20 +2396,20 @@ impl SkillsManagerApp {
                         .filter(|m| m.agent_id == agent.id)
                         .count();
                     let mut badges_row = row![
-                        text(&agent.name)
-                            .size(21)
+                        ui_text(&agent.name)
+                            .size(20)
                             .font(FONT_UI_BOLD)
                             .color(tokens.text_primary),
                         kpi_chip(
                             agent_skills_cnt.to_string(),
                             "Skills",
-                            tokens.accent,
+                            tokens.text_primary,
                             tokens,
                         ),
                         kpi_chip(
                             agent_mcp_cnt.to_string(),
                             "MCP",
-                            tokens.brand_secondary,
+                            tokens.text_primary,
                             tokens,
                         ),
                     ]
@@ -2431,9 +2418,9 @@ impl SkillsManagerApp {
 
                     if !agent.builtin {
                         badges_row = badges_row.push(
-                            container(text(s.badge_custom).size(10).color(tokens.warning))
+                            container(text(s.badge_custom).size(10).color(tokens.text_secondary))
                                 .padding([2, 7])
-                                .style(pill_badge_style(tokens.warning_soft, tokens.warning)),
+                                .style(pill_badge_style(tokens.bg_elevated, tokens.border_strong)),
                         );
                     }
 
@@ -2453,7 +2440,7 @@ impl SkillsManagerApp {
                         header_actions = header_actions.push(
                             button(
                                 row![
-                                    ui_icon(UiIcon::Plus, 13.0, tokens.accent_fg),
+                                    ui_icon(UiIcon::Plus, 13.0, tokens.primary_fg),
                                     text(s.btn_install_skill.trim_start_matches("+ "))
                                         .size(12)
                                         .font(FONT_UI_BOLD),
@@ -2492,12 +2479,11 @@ impl SkillsManagerApp {
 
                     let hero_card = container(
                         row![
-                            agent_brand_badge(&agent.id, tokens, 46.0, false),
+                            agent_brand_badge(&agent.id, tokens, 36.0, false),
                             column![
                                 badges_row,
-                                text(format!("{path_hint}   ·   {mcp_hint}"))
+                                mono_text(format!("{path_hint}   ·   {mcp_hint}"))
                                     .size(10)
-                                    .font(FONT_MONO)
                                     .color(tokens.text_muted),
                             ]
                             .spacing(5)
@@ -2636,7 +2622,7 @@ impl SkillsManagerApp {
                                 filter_row = filter_row.push(
                                     button(
                                         row![
-                                            ui_icon(UiIcon::Copy, 12.0, tokens.accent_fg),
+                                            ui_icon(UiIcon::Copy, 12.0, tokens.primary_fg),
                                             text(format!(
                                                 "{} ({})",
                                                 s.btn_batch_copy,
@@ -2682,7 +2668,7 @@ impl SkillsManagerApp {
         if filtered.is_empty() {
             return container(
                 column![
-                    empty_hub_illustration(280.0),
+                    empty_hub_illustration(220.0, tokens),
                     text(s.empty_skills).size(13).color(tokens.text_secondary),
                 ]
                 .spacing(14)
@@ -2710,21 +2696,20 @@ impl SkillsManagerApp {
                 .unwrap_or(false);
 
             let (status_text, status_fg, status_bg) = if skill.origin.is_read_only() {
-                (s.status_readonly, tokens.accent, tokens.accent_soft)
+                (s.status_readonly, tokens.text_secondary, tokens.bg_recessed)
             } else if skill.enabled {
                 (s.status_enabled, tokens.success, tokens.success_soft)
             } else {
-                (s.status_disabled, tokens.text_muted, tokens.bg_elevated)
+                (s.status_disabled, tokens.text_muted, tokens.bg_recessed)
             };
 
             let mut header_row = row![
-                text(&skill.display_name)
+                ui_text(&skill.display_name)
                     .size(14)
                     .font(FONT_UI_BOLD)
                     .color(tokens.text_primary),
-                text(format!("({})", skill.dir_name))
+                mono_text(format!("({})", skill.dir_name))
                     .size(11)
-                    .font(FONT_MONO)
                     .color(tokens.text_muted),
                 container(text(status_text).size(10).color(status_fg))
                     .padding([2, 7])
@@ -2735,9 +2720,9 @@ impl SkillsManagerApp {
 
             if matches!(skill.origin, SkillOrigin::Symlink { .. }) {
                 header_row = header_row.push(
-                    container(text(s.badge_symlink).size(10).color(tokens.accent))
+                    container(text(s.badge_symlink).size(10).color(tokens.text_secondary))
                         .padding([2, 7])
-                        .style(pill_badge_style(tokens.accent_soft, tokens.accent)),
+                        .style(pill_badge_style(tokens.bg_recessed, tokens.border_strong)),
                 );
             }
             if has_diff && !skill.origin.is_read_only() {
@@ -2771,10 +2756,9 @@ impl SkillsManagerApp {
             let info_btn = button(
                 column![
                     header_row,
-                    text(desc).size(12).color(tokens.text_secondary),
-                    text(meta_parts.join(" · "))
+                    ui_text(desc).size(12).color(tokens.text_secondary),
+                    mono_text(meta_parts.join(" · "))
                         .size(10)
-                        .font(FONT_MONO)
                         .color(tokens.text_muted),
                 ]
                 .spacing(4),
@@ -2788,26 +2772,31 @@ impl SkillsManagerApp {
                 skill.path.clone(),
             ));
 
-            // 右侧一键快捷按钮栏（开关 / 复制到其他 Agent / 删除）
+            // 右侧克制中性快捷按钮栏（禁用/启用、复制到其他 Agent、删除）
             let mut action_row = row![].spacing(6).align_y(Alignment::Center);
 
             if !skill.origin.is_read_only() {
-                let (toggle_label, toggle_style_fg, toggle_style_bg) = if skill.enabled {
-                    (s.btn_disable, tokens.warning, tokens.warning_soft)
+                let toggle_label = if skill.enabled {
+                    s.btn_disable
                 } else {
-                    (s.btn_enable, tokens.success, tokens.success_soft)
+                    s.btn_enable
+                };
+                let toggle_icon_color = if skill.enabled {
+                    tokens.text_muted
+                } else {
+                    tokens.text_primary
                 };
                 action_row = action_row.push(
                     button(
                         row![
-                            ui_icon(UiIcon::Power, 12.0, toggle_style_fg),
+                            ui_icon(UiIcon::Power, 12.0, toggle_icon_color),
                             text(toggle_label).size(11),
                         ]
-                        .spacing(4)
+                        .spacing(5)
                         .align_y(Alignment::Center),
                     )
                     .padding([6, 10])
-                    .style(status_pill_button_style(toggle_style_fg, toggle_style_bg))
+                    .style(subtle_button_style(tokens, false))
                     .on_press(Message::ToggleSkill {
                         agent_id: skill.agent_id.clone(),
                         path: skill.path.clone(),
@@ -2824,22 +2813,22 @@ impl SkillsManagerApp {
             action_row = action_row.push(
                 button(
                     row![
-                        ui_icon(UiIcon::Copy, 12.0, tokens.accent),
+                        ui_icon(UiIcon::Copy, 12.0, tokens.text_secondary),
                         text(copy_label).size(11),
                     ]
-                    .spacing(4)
+                    .spacing(5)
                     .align_y(Alignment::Center),
                 )
                 .padding([6, 10])
-                .style(status_pill_button_style(tokens.accent, tokens.accent_soft))
+                .style(subtle_button_style(tokens, false))
                 .on_press(Message::OpenCopyModalForSkill(skill.clone())),
             );
 
             if !skill.origin.is_read_only() {
                 action_row = action_row.push(
-                    button(ui_icon(UiIcon::Trash, 13.0, tokens.danger))
+                    button(ui_icon(UiIcon::Trash, 13.0, tokens.text_muted))
                         .padding([6, 8])
-                        .style(danger_button_style(tokens))
+                        .style(ghost_danger_button_style(tokens))
                         .on_press(Message::OpenDeleteModal(skill.clone())),
                 );
             }
@@ -2847,7 +2836,7 @@ impl SkillsManagerApp {
             let check_box = checkbox_indicator(
                 tokens,
                 batch_checked,
-                ui_icon(UiIcon::Check, 11.0, tokens.accent_fg),
+                ui_icon(UiIcon::Check, 11.0, tokens.primary_fg),
             );
 
             let card_row = row![
@@ -2907,14 +2896,14 @@ impl SkillsManagerApp {
             Space::with_width(Length::Fill),
             button(
                 row![
-                    ui_icon(UiIcon::Copy, 12.0, tokens.accent),
+                    ui_icon(UiIcon::Copy, 12.0, tokens.text_secondary),
                     text(s.btn_copy_to).size(11),
                 ]
-                .spacing(4)
+                .spacing(5)
                 .align_y(Alignment::Center),
             )
             .padding([5, 9])
-            .style(status_pill_button_style(tokens.accent, tokens.accent_soft))
+            .style(subtle_button_style(tokens, false))
             .on_press(Message::OpenCopyModalForSkill(skill.clone())),
             button(ui_icon(UiIcon::External, 13.0, tokens.text_secondary))
                 .padding([5, 7])
@@ -2931,33 +2920,50 @@ impl SkillsManagerApp {
         let meta_box = container(
             column![
                 row![
-                    agent_brand_badge(&skill.agent_id, tokens, 30.0, false),
-                    text(&skill.display_name)
+                    agent_brand_badge(&skill.agent_id, tokens, 22.0, false),
+                    ui_text(&skill.display_name)
                         .size(16)
                         .font(FONT_UI_BOLD)
                         .color(tokens.text_primary),
                 ]
                 .spacing(9)
                 .align_y(Alignment::Center),
-                text(format!("{}: {}", s.detail_path, skill.path.display()))
-                    .size(10)
-                    .font(FONT_MONO)
-                    .color(tokens.text_muted),
-                text(format!("{}: {hash_short}", s.detail_hash))
-                    .size(10)
-                    .font(FONT_MONO)
-                    .color(tokens.text_muted),
-                text(format!(
-                    "{}: {} ({} B)",
-                    s.detail_files, skill.file_count, skill.total_bytes
-                ))
-                .size(10)
-                .font(FONT_MONO)
-                .color(tokens.text_muted),
-                text(format!("{}: {origin_str}", s.detail_origin))
-                    .size(10)
-                    .font(FONT_MONO)
-                    .color(tokens.text_muted),
+                row![
+                    text(format!("{}:", s.detail_path))
+                        .size(11)
+                        .color(tokens.text_muted),
+                    mono_text(skill.path.display().to_string())
+                        .size(10)
+                        .color(tokens.text_secondary),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                row![
+                    text(format!("{}:", s.detail_hash))
+                        .size(11)
+                        .color(tokens.text_muted),
+                    mono_text(hash_short).size(10).color(tokens.text_secondary),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                row![
+                    text(format!("{}:", s.detail_files))
+                        .size(11)
+                        .color(tokens.text_muted),
+                    mono_text(format!("{} ({} B)", skill.file_count, skill.total_bytes))
+                        .size(10)
+                        .color(tokens.text_secondary),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                row![
+                    text(format!("{}:", s.detail_origin))
+                        .size(11)
+                        .color(tokens.text_muted),
+                    mono_text(origin_str).size(10).color(tokens.text_secondary),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
             ]
             .spacing(5),
         )
