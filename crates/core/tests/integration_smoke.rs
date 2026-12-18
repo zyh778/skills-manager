@@ -1,6 +1,9 @@
 use skills_manager_core::{
-    AppPaths, AppSettings, ConflictResolution, CopyOutcome, CoreEngine, EnvPaths, McpServerEntry,
-    McpTransport, Scope,
+    apply_mcp_update, bind_skill_git_source, find_linked_mcp_peers, find_linked_skill_peers,
+    materialize_mcp_transport, query_mcp_store, query_skills_store, AppPaths, AppSettings,
+    ConflictResolution, CopyOutcome, CoreEngine, CustomSourceKind, CustomStoreSource, EnvPaths,
+    McpServerEntry, McpSourceKind, McpSourceRecord, McpTransport, McpUpdateAction, McpUpdateKind,
+    McpUpdateStatus, McpUpgradeMode, Scope,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -190,4 +193,223 @@ fn readonly_live_host_scan_does_not_panic_or_mutate_host() {
     let all_agents = engine.discover_agents(&Scope::Global, &settings);
     assert!(!all_agents.is_empty());
     assert!(snap.agents.iter().all(|a| a.detected));
+}
+
+#[test]
+fn end_to_end_store_custom_feeds_provenance_and_safe_mcp_upgrade() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = EnvPaths::for_test(temp.path());
+    let app_paths = AppPaths::with_root(temp.path().join(".skills-manager"));
+    let engine = CoreEngine::with_paths(env.clone(), app_paths).unwrap();
+
+    fs::create_dir_all(env.home.join(".claude").join("skills")).unwrap();
+    fs::create_dir_all(env.home.join(".codex").join("skills")).unwrap();
+
+    // 1. 本地自定义 Skills + MCP 商店 JSON 源
+    let skill_feed = temp.path().join("team-skills.json");
+    fs::write(
+        &skill_feed,
+        r#"{
+          "skills": [
+            {
+              "name": "Internal Lint",
+              "dir_name": "internal-lint",
+              "description": "Team lint checklist",
+              "repo": "acme/team-skills",
+              "subpath": "skills/internal-lint"
+            }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    let mcp_feed = temp.path().join("team-mcps.json");
+    fs::write(
+        &mcp_feed,
+        r#"{
+          "mcpServers": {
+            "internal-docs": {
+              "command": "npx",
+              "args": ["-y", "@acme/mcp-docs@1.0.0", "--strict"],
+              "env": { "DOCS_TOKEN": "" }
+            }
+          }
+        }"#,
+    )
+    .unwrap();
+
+    let mut settings = AppSettings::default();
+    settings.custom_skill_sources.push(CustomStoreSource {
+        id: "team-s".into(),
+        name: "Team Skills".into(),
+        kind: CustomSourceKind::JsonFeed,
+        location: skill_feed.display().to_string(),
+        enabled: true,
+    });
+    settings.custom_mcp_sources.push(CustomStoreSource {
+        id: "team-m".into(),
+        name: "Team MCP".into(),
+        kind: CustomSourceKind::JsonFeed,
+        location: mcp_feed.display().to_string(),
+        enabled: true,
+    });
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let sk_resp = rt.block_on(query_skills_store(
+        &engine.paths,
+        &settings,
+        "",
+        Some("custom:team-s"),
+        true,
+    ));
+    assert_eq!(sk_resp.items.len(), 1);
+    assert_eq!(sk_resp.items[0].dir_name, "internal-lint");
+
+    let mcp_resp = rt.block_on(query_mcp_store(
+        &engine.paths,
+        &settings,
+        "",
+        Some("custom:team-m"),
+        None,
+        true,
+    ));
+    assert_eq!(mcp_resp.items.len(), 1);
+    let store_mcp = &mcp_resp.items[0];
+    let opt = &store_mcp.install_options[0];
+
+    // 2. 物化安装 MCP 至 Claude 与 Codex（保留用户填写的密钥）并验证跨 Agent 同源发现
+    let mut env_vals = BTreeMap::new();
+    env_vals.insert("DOCS_TOKEN".into(), "secret_token_999".into());
+    let transport = materialize_mcp_transport(opt, &env_vals, &BTreeMap::new(), &BTreeMap::new());
+
+    let snap = engine.scan_workspace(&Scope::Global, &settings);
+    let claude = snap.agents.iter().find(|a| a.id == "claude-code").unwrap();
+    let codex = snap.agents.iter().find(|a| a.id == "codex").unwrap();
+
+    let entry = McpServerEntry {
+        name: store_mcp.suggested_name.clone(),
+        agent_id: claude.id.clone(),
+        scope: Scope::Global,
+        transport,
+        enabled: true,
+        disabled_via_stash: false,
+        extra_fields: BTreeMap::new(),
+        config_path: claude.mcp_config_path.clone().unwrap(),
+    };
+    engine
+        .upsert_mcp_server(&settings, claude, &Scope::Global, entry.clone())
+        .unwrap();
+    engine
+        .record_mcp_source(McpSourceRecord {
+            scope_id: Scope::Global.stable_id(),
+            agent_id: claude.id.clone(),
+            server_name: entry.name.clone(),
+            source: McpSourceKind::NpmPackage {
+                package_name: "@acme/mcp-docs".into(),
+            },
+            installed_version: Some("1.0.0".into()),
+            installed_url: None,
+            updated_at: chrono::Utc::now(),
+        })
+        .unwrap();
+    // 跨 Agent 复制自动继承来源记录
+    assert!(engine
+        .copy_mcp_to_agent(&settings, &entry, codex, &Scope::Global, true)
+        .unwrap());
+
+    let snap2 = engine.scan_workspace(&Scope::Global, &settings);
+    let reg = engine.load_sources().unwrap();
+    let claude_mcp = snap2
+        .mcp_servers
+        .iter()
+        .find(|m| m.agent_id == "claude-code" && m.name == "internal-docs")
+        .unwrap();
+    let linked_mcps = find_linked_mcp_peers(&reg, &Scope::Global, &snap2.mcp_servers, claude_mcp);
+    assert_eq!(linked_mcps.len(), 1);
+    assert_eq!(linked_mcps[0].agent_id, "codex");
+
+    // 3. 安全升级版本号，验证密钥与额外参数 100% 保留且生成了回滚快照
+    let status = McpUpdateStatus {
+        scope_id: Scope::Global.stable_id(),
+        agent_id: claude.id.clone(),
+        server_name: claude_mcp.name.clone(),
+        kind: McpUpdateKind::UpdateAvailable {
+            action: McpUpdateAction::UpgradePinnedVersion,
+        },
+        current_version: Some("1.0.0".into()),
+        latest_version: Some("1.5.0".into()),
+        new_remote_url: None,
+        source_label: Some("npm: @acme/mcp-docs".into()),
+        inferred_source: Some(McpSourceKind::NpmPackage {
+            package_name: "@acme/mcp-docs".into(),
+        }),
+        summary: None,
+        checked_at: chrono::Utc::now(),
+    };
+    rt.block_on(apply_mcp_update(
+        &engine.paths,
+        &settings,
+        claude,
+        &Scope::Global,
+        claude_mcp,
+        &status,
+        McpUpgradeMode::PinLatestVersion,
+    ))
+    .unwrap();
+
+    let snap3 = engine.scan_workspace(&Scope::Global, &settings);
+    let upgraded = snap3
+        .mcp_servers
+        .iter()
+        .find(|m| m.agent_id == "claude-code" && m.name == "internal-docs")
+        .unwrap();
+    match &upgraded.transport {
+        McpTransport::Stdio { args, env, .. } => {
+            assert_eq!(args, &vec!["-y", "@acme/mcp-docs@1.5.0", "--strict"]);
+            assert_eq!(
+                env.get("DOCS_TOKEN").map(String::as_str),
+                Some("secret_token_999")
+            );
+        }
+        _ => panic!("expected stdio"),
+    }
+    assert!(!engine.list_backups().unwrap().is_empty());
+
+    // 4. Skill 绑定来源 + 跨 Agent 复制继承 + 同源联动发现
+    let skill_dir = env.home.join(".claude").join("skills").join("internal-lint");
+    fs::create_dir_all(&skill_dir).unwrap();
+    fs::write(skill_dir.join("SKILL.md"), "---\nname: Internal Lint\n---\nv1").unwrap();
+    let snap4 = engine.scan_workspace(&Scope::Global, &settings);
+    let sk = snap4
+        .skills
+        .iter()
+        .find(|s| s.agent_id == "claude-code" && s.dir_name == "internal-lint")
+        .unwrap();
+    bind_skill_git_source(
+        &engine.paths,
+        &Scope::Global,
+        "claude-code",
+        "internal-lint",
+        "https://github.com/acme/team-skills/tree/main/skills/internal-lint",
+        None,
+        None,
+        None,
+        Some("sha-old".into()),
+        &sk.content_hash,
+    )
+    .unwrap();
+    engine
+        .copy_skill_to_agent(&settings, sk, codex, &Scope::Global, None)
+        .unwrap();
+
+    let snap5 = engine.scan_workspace(&Scope::Global, &settings);
+    let reg2 = engine.load_sources().unwrap();
+    let claude_sk = snap5
+        .skills
+        .iter()
+        .find(|s| s.agent_id == "claude-code" && s.dir_name == "internal-lint")
+        .unwrap();
+    let peers = find_linked_skill_peers(&reg2, &Scope::Global, &snap5.skills, claude_sk);
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].agent_id, "codex");
 }

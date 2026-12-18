@@ -1,4 +1,6 @@
 use crate::error::{CoreError, Result};
+use crate::model::AppSettings;
+use crate::registry::http::{build_http_client, resolve_github_token, resolve_subprocess_proxy};
 use crate::skills::scanner::{compute_skill_dir_stats, parse_skill_markdown};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -24,6 +26,8 @@ pub struct SkillCandidate {
 pub struct StagedSkillBundle {
     pub source_label: String,
     pub candidates: Vec<SkillCandidate>,
+    pub git_spec: Option<ParsedGitSpec>,
+    pub commit_sha: Option<String>,
     pub _temp_dir: Option<TempDir>,
 }
 
@@ -283,6 +287,154 @@ fn extract_zip_safely(zip_path: &Path, dst_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// 从内存中的 GitHub Archive ZIP 选择性解压（自动剥离顶层 `repo-ref/` 包装目录，仅解压命中的子路径），
+/// 同时提取 ZIP 全局注释里 GitHub 嵌入的 40 位 commit SHA。
+fn extract_github_zip_bytes(
+    bytes: &[u8],
+    dest_root: &Path,
+    only_subpaths: Option<&[String]>,
+) -> Result<Option<String>> {
+    let cursor = io::Cursor::new(bytes);
+    let mut archive = zip::ZipArchive::new(cursor)?;
+
+    let commit_sha = std::str::from_utf8(archive.comment())
+        .ok()
+        .map(str::trim)
+        .filter(|c| c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|c| c.to_string());
+
+    let normalized_filters: Option<Vec<String>> = only_subpaths.and_then(|list| {
+        let cleaned: Vec<String> = list
+            .iter()
+            .map(|s| s.trim_matches('/').replace('\\', "/"))
+            .filter(|s| !s.is_empty() && s != ".")
+            .collect();
+        (!cleaned.is_empty()).then_some(cleaned)
+    });
+
+    fs::create_dir_all(dest_root).map_err(|e| CoreError::io(dest_root, e))?;
+
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(enclosed) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+            continue;
+        };
+        // 剥离 GitHub Archive 顶层 `<repo>-<ref>/` 目录
+        let mut comps = enclosed.components();
+        let _first = comps.next();
+        let rel: PathBuf = comps.collect();
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+
+        if let Some(filters) = &normalized_filters {
+            let rel_posix = rel.to_string_lossy().replace('\\', "/");
+            let matched = filters.iter().any(|sp| {
+                rel_posix == *sp
+                    || (rel_posix.len() > sp.len()
+                        && rel_posix.starts_with(sp.as_str())
+                        && rel_posix.as_bytes()[sp.len()] == b'/')
+            });
+            if !matched {
+                continue;
+            }
+        }
+
+        let out_path = dest_root.join(&rel);
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| CoreError::io(parent, e))?;
+        }
+        let mut out_file =
+            fs::File::create(&out_path).map_err(|e| CoreError::io(&out_path, e))?;
+        io::copy(&mut entry, &mut out_file).map_err(|e| CoreError::io(&out_path, e))?;
+    }
+
+    Ok(commit_sha)
+}
+
+/// 极速内存流式拉取 GitHub 归档 ZIP 并选择性解压目标子路径（复连 HTTP/2，免 git 进程启动开销）
+async fn try_fast_github_zip(
+    client: &reqwest::Client,
+    owner: &str,
+    repo: &str,
+    branch: Option<&str>,
+    known_commit: Option<&str>,
+    only_subpaths: Option<&[String]>,
+    dest_root: &Path,
+    settings: &AppSettings,
+) -> Result<Option<String>> {
+    let token = resolve_github_token(settings);
+
+    let mut candidate_urls: Vec<(String, bool)> = Vec::new();
+    if let Some(sha) = known_commit.map(str::trim).filter(|s| !s.is_empty()) {
+        if token.is_some() {
+            candidate_urls.push((
+                format!("https://api.github.com/repos/{owner}/{repo}/zipball/{sha}"),
+                true,
+            ));
+        }
+        candidate_urls.push((
+            format!("https://codeload.github.com/{owner}/{repo}/zip/{sha}"),
+            false,
+        ));
+    }
+
+    let branches: Vec<&str> = match branch.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(b) => vec![b],
+        None => vec!["main", "master"],
+    };
+    for br in branches {
+        if token.is_some() {
+            candidate_urls.push((
+                format!("https://api.github.com/repos/{owner}/{repo}/zipball/{br}"),
+                true,
+            ));
+        }
+        candidate_urls.push((
+            format!("https://codeload.github.com/{owner}/{repo}/zip/refs/heads/{br}"),
+            false,
+        ));
+    }
+
+    let mut last_err = String::new();
+    for (url, send_auth) in candidate_urls {
+        let mut req = client.get(&url);
+        if send_auth {
+            if let Some(tok) = &token {
+                req = req
+                    .header("Authorization", format!("Bearer {tok}"))
+                    .header("Accept", "application/vnd.github+json");
+            }
+        }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                let bytes = resp.bytes().await?;
+                let dest_owned = dest_root.to_path_buf();
+                let filters_owned = only_subpaths.map(|s| s.to_vec());
+                let extracted_sha = tokio::task::spawn_blocking(move || {
+                    extract_github_zip_bytes(&bytes, &dest_owned, filters_owned.as_deref())
+                })
+                .await
+                .map_err(|e| CoreError::CommandFailed(format!("解压归档任务失败: {e}")))??;
+                return Ok(extracted_sha.or_else(|| known_commit.map(|s| s.to_string())));
+            }
+            Ok(resp) => {
+                last_err = format!("HTTP {} ({url})", resp.status());
+            }
+            Err(e) => {
+                last_err = e.to_string();
+            }
+        }
+    }
+
+    Err(CoreError::CommandFailed(format!(
+        "GitHub Archive 下载失败: {last_err}"
+    )))
+}
+
 /// 扫描本地目录或 .zip / .skill 压缩包，返回可勾选的 Skill 候选列表
 pub fn inspect_local_source(path: &Path) -> Result<StagedSkillBundle> {
     if path.is_dir() {
@@ -296,6 +448,8 @@ pub fn inspect_local_source(path: &Path) -> Result<StagedSkillBundle> {
         return Ok(StagedSkillBundle {
             source_label: path.display().to_string(),
             candidates,
+            git_spec: None,
+            commit_sha: None,
             _temp_dir: None,
         });
     }
@@ -313,6 +467,8 @@ pub fn inspect_local_source(path: &Path) -> Result<StagedSkillBundle> {
         return Ok(StagedSkillBundle {
             source_label: path.display().to_string(),
             candidates,
+            git_spec: None,
+            commit_sha: None,
             _temp_dir: Some(temp_dir),
         });
     }
@@ -323,13 +479,115 @@ pub fn inspect_local_source(path: &Path) -> Result<StagedSkillBundle> {
     )))
 }
 
-async fn try_git_clone(spec: &ParsedGitSpec, dest: &Path) -> Result<()> {
+async fn read_git_head_sha(repo_dir: &Path) -> Option<String> {
     let mut cmd = Command::new("git");
-    cmd.arg("clone").arg("--depth").arg("1");
+    cmd.arg("-C").arg(repo_dir).arg("rev-parse").arg("HEAD");
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!sha.is_empty()).then_some(sha)
+}
+
+async fn try_git_clone(
+    spec: &ParsedGitSpec,
+    dest: &Path,
+    settings: &AppSettings,
+    sparse_subpaths: Option<&[String]>,
+) -> Result<Option<String>> {
+    let proxy = resolve_subprocess_proxy(settings);
+    let clone_url = if spec.github_owner_repo.is_some() {
+        if let Some(tok) = resolve_github_token(settings) {
+            if let Some(rest) = spec.clone_url.strip_prefix("https://github.com/") {
+                format!("https://x-access-token:{tok}@github.com/{rest}")
+            } else {
+                spec.clone_url.clone()
+            }
+        } else {
+            spec.clone_url.clone()
+        }
+    } else {
+        spec.clone_url.clone()
+    };
+
+    // 当已知具体子路径时优先尝试 partial clone + sparse-checkout，显著减少大仓库流量
+    if let Some(subpaths) = sparse_subpaths.filter(|s| !s.is_empty()) {
+        let mut sparse_cmd = Command::new("git");
+        if let Some(p) = &proxy {
+            sparse_cmd.env("HTTPS_PROXY", p).env("HTTP_PROXY", p);
+        }
+        sparse_cmd
+            .arg("clone")
+            .arg("--depth")
+            .arg("1")
+            .arg("--single-branch")
+            .arg("--filter=blob:none")
+            .arg("--sparse");
+        if let Some(branch) = &spec.branch {
+            sparse_cmd.arg("--branch").arg(branch);
+        }
+        sparse_cmd.arg(&clone_url).arg(dest);
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            sparse_cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        if let Ok(Ok(out)) =
+            tokio::time::timeout(std::time::Duration::from_secs(45), sparse_cmd.output()).await
+        {
+            if out.status.success() {
+                let mut set_cmd = Command::new("git");
+                if let Some(p) = &proxy {
+                    set_cmd.env("HTTPS_PROXY", p).env("HTTP_PROXY", p);
+                }
+                set_cmd
+                    .arg("-C")
+                    .arg(dest)
+                    .arg("sparse-checkout")
+                    .arg("set")
+                    .arg("--no-cone");
+                for sp in subpaths {
+                    set_cmd.arg(sp);
+                }
+                #[cfg(windows)]
+                {
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    set_cmd.creation_flags(CREATE_NO_WINDOW);
+                }
+                if let Ok(Ok(so)) =
+                    tokio::time::timeout(std::time::Duration::from_secs(30), set_cmd.output()).await
+                {
+                    if so.status.success() {
+                        return Ok(read_git_head_sha(dest).await);
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(dest);
+    }
+
+    let mut cmd = Command::new("git");
+    if let Some(p) = &proxy {
+        cmd.env("HTTPS_PROXY", p).env("HTTP_PROXY", p);
+    }
+
+    cmd.arg("clone")
+        .arg("--depth")
+        .arg("1")
+        .arg("--single-branch");
     if let Some(branch) = &spec.branch {
         cmd.arg("--branch").arg(branch);
     }
-    cmd.arg(&spec.clone_url).arg(dest);
+    cmd.arg(&clone_url).arg(dest);
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -348,85 +606,85 @@ async fn try_git_clone(spec: &ParsedGitSpec, dest: &Path) -> Result<()> {
             stderr.trim()
         )));
     }
-    Ok(())
+    Ok(read_git_head_sha(dest).await)
 }
 
-async fn try_github_zip_fallback(
-    owner: &str,
-    repo: &str,
-    branch: Option<&str>,
-    dest: &Path,
-) -> Result<()> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(45))
-        .user_agent("skills-manager/0.1")
-        .build()?;
-
-    let branches: Vec<&str> = match branch {
-        Some(b) => vec![b],
-        None => vec!["main", "master"],
-    };
-
-    let mut last_err = String::new();
-    for br in branches {
-        let url = format!("https://github.com/{owner}/{repo}/archive/refs/heads/{br}.zip");
-        match client.get(&url).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                let bytes = resp.bytes().await?;
-                let zip_file = dest.join("archive.zip");
-                fs::write(&zip_file, &bytes).map_err(|e| CoreError::io(&zip_file, e))?;
-                let extract_root = dest.join("extracted");
-                fs::create_dir_all(&extract_root).map_err(|e| CoreError::io(&extract_root, e))?;
-                extract_zip_safely(&zip_file, &extract_root)?;
-                return Ok(());
-            }
-            Ok(resp) => {
-                last_err = format!("HTTP {} ({url})", resp.status());
-            }
-            Err(e) => {
-                last_err = e.to_string();
-            }
-        }
-    }
-    Err(CoreError::CommandFailed(format!(
-        "GitHub Archive 下载失败: {last_err}"
-    )))
+/// 批量更新专用：按仓库维度一次性拉取所需子路径（GitHub 优先走极速内存流式 ZIP 选择性解压，失败回退 git 稀疏浅克隆）
+pub struct StagedRepoSnapshot {
+    pub root_dir: PathBuf,
+    pub commit_sha: Option<String>,
+    pub _temp_dir: TempDir,
 }
 
-/// 异步拉取 Git / GitHub 仓库并扫描可安装的 Skills（优先系统 git，失败时回退 GitHub Archive ZIP）
-pub async fn fetch_git_source(raw_input: &str) -> Result<StagedSkillBundle> {
-    let spec = parse_git_spec(raw_input)?;
+pub async fn fetch_repo_for_updates(
+    client: &reqwest::Client,
+    spec: &ParsedGitSpec,
+    known_commit: Option<&str>,
+    only_subpaths: Option<&[String]>,
+    settings: &AppSettings,
+) -> Result<StagedRepoSnapshot> {
     let temp_dir = TempDir::new()?;
     let repo_dir = temp_dir.path().join("repo");
 
-    let scan_base = match try_git_clone(&spec, &repo_dir).await {
-        Ok(()) => repo_dir,
-        Err(git_err) => {
-            if let Some((owner, repo)) = &spec.github_owner_repo {
-                let fallback_dir = temp_dir.path().join("zip_fallback");
-                fs::create_dir_all(&fallback_dir).map_err(|e| CoreError::io(&fallback_dir, e))?;
-                try_github_zip_fallback(owner, repo, spec.branch.as_deref(), &fallback_dir)
-                    .await
-                    .map_err(|zip_err| {
-                        CoreError::CommandFailed(format!("{git_err}；且 Archive 回退失败: {zip_err}"))
-                    })?;
-                let extracted = fallback_dir.join("extracted");
-                let first_sub = fs::read_dir(&extracted)
-                    .ok()
-                    .and_then(|mut it| it.next())
-                    .and_then(|e| e.ok())
-                    .map(|e| e.path())
-                    .filter(|p| p.is_dir());
-                first_sub.unwrap_or(extracted)
-            } else {
-                return Err(git_err);
+    if let Some((owner, repo)) = &spec.github_owner_repo {
+        match try_fast_github_zip(
+            client,
+            owner,
+            repo,
+            spec.branch.as_deref(),
+            known_commit,
+            only_subpaths,
+            &repo_dir,
+            settings,
+        )
+        .await
+        {
+            Ok(sha) => {
+                return Ok(StagedRepoSnapshot {
+                    root_dir: repo_dir,
+                    commit_sha: sha,
+                    _temp_dir: temp_dir,
+                });
+            }
+            Err(_) => {
+                let _ = fs::remove_dir_all(&repo_dir);
             }
         }
-    };
+    }
+
+    let sha = try_git_clone(spec, &repo_dir, settings, only_subpaths).await?;
+    Ok(StagedRepoSnapshot {
+        root_dir: repo_dir,
+        commit_sha: sha.or_else(|| known_commit.map(|s| s.to_string())),
+        _temp_dir: temp_dir,
+    })
+}
+
+/// 异步拉取 Git / GitHub 仓库并扫描可安装的 Skills（GitHub 优先走内存流式 ZIP，失败回退系统 git）
+pub async fn fetch_git_source(raw_input: &str) -> Result<StagedSkillBundle> {
+    fetch_git_source_with_settings(raw_input, &AppSettings::default()).await
+}
+
+/// 支持代理与可选 GitHub Token 的仓库拉取与扫描
+pub async fn fetch_git_source_with_settings(
+    raw_input: &str,
+    settings: &AppSettings,
+) -> Result<StagedSkillBundle> {
+    let spec = parse_git_spec(raw_input)?;
+    let client = build_http_client(settings, 45)?;
+    let filter_subpaths: Option<Vec<String>> = spec
+        .subpath
+        .as_deref()
+        .map(|s| s.trim_matches('/').to_string())
+        .filter(|s| !s.is_empty() && s != ".")
+        .map(|s| vec![s]);
+
+    let staged =
+        fetch_repo_for_updates(&client, &spec, None, filter_subpaths.as_deref(), settings).await?;
 
     let effective_root = match &spec.subpath {
-        Some(sub) => scan_base.join(sub),
-        None => scan_base,
+        Some(sub) => staged.root_dir.join(sub),
+        None => staged.root_dir.clone(),
     };
 
     let root_name_override = if spec.subpath.is_none() {
@@ -434,8 +692,10 @@ pub async fn fetch_git_source(raw_input: &str) -> Result<StagedSkillBundle> {
     } else {
         None
     };
-    let candidates =
-        discover_skill_candidates_in_dir_with_root_name(&effective_root, root_name_override.as_deref())?;
+    let candidates = discover_skill_candidates_in_dir_with_root_name(
+        &effective_root,
+        root_name_override.as_deref(),
+    )?;
     if candidates.is_empty() {
         return Err(CoreError::InvalidInput(format!(
             "仓库中未发现任何包含 SKILL.md 的 Skill 目录 ({raw_input})"
@@ -445,7 +705,9 @@ pub async fn fetch_git_source(raw_input: &str) -> Result<StagedSkillBundle> {
     Ok(StagedSkillBundle {
         source_label: raw_input.trim().to_string(),
         candidates,
-        _temp_dir: Some(temp_dir),
+        git_spec: Some(spec),
+        commit_sha: staged.commit_sha,
+        _temp_dir: Some(staged._temp_dir),
     })
 }
 
@@ -537,5 +799,33 @@ mod tests {
             parse_git_spec("https://github.com/pbakaus/impeccable?tab=readme-ov-file#install")
                 .unwrap();
         assert_eq!(parsed.clone_url, "https://github.com/pbakaus/impeccable.git");
+    }
+
+    #[test]
+    fn extracts_github_zip_selectively_and_reads_commit_sha_from_comment() {
+        let mut buf = io::Cursor::new(Vec::new());
+        let expected_sha = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            zip.set_comment(expected_sha);
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file("skills-main/skills/alpha/SKILL.md", options)
+                .unwrap();
+            zip.write_all(b"---\nname: Alpha\n---\nFast").unwrap();
+            zip.start_file("skills-main/skills/beta/SKILL.md", options)
+                .unwrap();
+            zip.write_all(b"---\nname: Beta\n---\nSkip").unwrap();
+            zip.finish().unwrap();
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let sha = extract_github_zip_bytes(
+            buf.get_ref(),
+            temp.path(),
+            Some(&["skills/alpha".to_string()]),
+        )
+        .unwrap();
+        assert_eq!(sha.as_deref(), Some(expected_sha));
+        assert!(temp.path().join("skills/alpha/SKILL.md").is_file());
+        assert!(!temp.path().join("skills/beta/SKILL.md").exists());
     }
 }

@@ -236,6 +236,12 @@ fn compute_fast_scan_stats(skill_dir: &Path, skill_md_bytes: &[u8]) -> (String, 
     (hex::encode(hasher.finalize()), files.len().max(1), total_bytes)
 }
 
+/// O(1) 计算单个 Skill 目录在扫描器口径下的内容指纹（无需重新扫描整个 Agent 全部 Skill）
+pub fn compute_skill_scan_hash(skill_dir: &Path) -> String {
+    let md_bytes = fs::read(skill_dir.join("SKILL.md")).unwrap_or_default();
+    compute_fast_scan_stats(skill_dir, &md_bytes).0
+}
+
 fn compute_cached_stats(
     skill_dir: &Path,
     skill_md_bytes: &[u8],
@@ -540,6 +546,7 @@ mod tests {
         assert!(alpha.has_scripts);
         assert_eq!(alpha.file_count, 2);
         assert_eq!(alpha.content_hash.len(), 64);
+        assert_eq!(compute_skill_scan_hash(&active_skill), alpha.content_hash);
 
         let beta = skills.iter().find(|s| s.dir_name == "beta").unwrap();
         assert!(!beta.enabled);

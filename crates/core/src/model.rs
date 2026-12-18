@@ -292,6 +292,8 @@ pub struct McpProbeResult {
 pub enum BackupKind {
     McpConfig,
     SkillDirectory,
+    /// 手动创建的完整工作区快照包（ZIP 归档，支持跨机导入与一键恢复）
+    ManualBundle,
 }
 
 /// 滚动快照备份记录
@@ -325,6 +327,47 @@ pub enum ThemePreference {
     Light,
 }
 
+/// 关闭主窗口时的行为
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseBehavior {
+    /// 彻底关闭退出应用
+    #[default]
+    Exit,
+    /// 隐藏窗口并最小化到系统托盘
+    MinimizeToTray,
+}
+
+/// 自定义商店源类型
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomSourceKind {
+    /// GitHub 仓库（支持 owner/repo 或 /tree/branch/subpath）
+    GithubRepo,
+    /// 远端 HTTP(S) 或本地 JSON 索引源
+    JsonFeed,
+}
+
+impl CustomSourceKind {
+    pub fn label(&self) -> &'static str {
+        match self {
+            CustomSourceKind::GithubRepo => "GitHub Repo",
+            CustomSourceKind::JsonFeed => "JSON Feed",
+        }
+    }
+}
+
+/// 用户自定义的 Skills 或 MCP 商店源
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomStoreSource {
+    pub id: String,
+    pub name: String,
+    pub kind: CustomSourceKind,
+    pub location: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
 /// 应用持久化配置
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -342,6 +385,36 @@ pub struct AppSettings {
     pub show_uninstalled_agents: bool,
     #[serde(default = "default_true")]
     pub mask_secrets: bool,
+    /// 可选 GitHub Personal Access Token（提升 API 限流并支持私有 Skills 仓库）
+    #[serde(default)]
+    pub github_token: Option<String>,
+    /// 可选 HTTP/HTTPS/SOCKS 代理地址（留空时自动跟随系统与环境变量）
+    #[serde(default)]
+    pub http_proxy: Option<String>,
+    /// 启动时后台静默检查更新（带冷却缓存）
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    /// 启动自动检查更新的冷却时长（小时）
+    #[serde(default = "default_update_cooldown_hours")]
+    pub update_check_cooldown_hours: u64,
+    /// 用户自定义 Skills 商店源
+    #[serde(default)]
+    pub custom_skill_sources: Vec<CustomStoreSource>,
+    /// 用户自定义 MCP 商店源
+    #[serde(default)]
+    pub custom_mcp_sources: Vec<CustomStoreSource>,
+    /// 侧边栏是否收缩为仅图标模式
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    /// 修改配置或覆盖/更新 Skill 前是否自动保存滚动快照
+    #[serde(default = "default_true")]
+    pub auto_backup: bool,
+    /// 是否开机自启动
+    #[serde(default)]
+    pub auto_start: bool,
+    /// 关闭主窗口时彻底退出还是最小化到托盘
+    #[serde(default)]
+    pub close_behavior: CloseBehavior,
 }
 
 fn default_max_backups() -> usize {
@@ -350,6 +423,21 @@ fn default_max_backups() -> usize {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_update_cooldown_hours() -> u64 {
+    12
+}
+
+impl AppSettings {
+    /// 返回用于自动滚动备份的上限；当用户关闭 `auto_backup` 时返回 0（跳过自动快照）
+    pub fn effective_auto_backup_limit(&self) -> usize {
+        if self.auto_backup {
+            self.max_backups.max(1)
+        } else {
+            0
+        }
+    }
 }
 
 impl Default for AppSettings {
@@ -362,8 +450,304 @@ impl Default for AppSettings {
             max_backups: default_max_backups(),
             show_uninstalled_agents: false,
             mask_secrets: true,
+            github_token: None,
+            http_proxy: None,
+            auto_check_updates: true,
+            update_check_cooldown_hours: default_update_cooldown_hours(),
+            custom_skill_sources: Vec::new(),
+            custom_mcp_sources: Vec::new(),
+            sidebar_collapsed: false,
+            auto_backup: true,
+            auto_start: false,
+            close_behavior: CloseBehavior::Exit,
         }
     }
+}
+
+/// 商店中的单个 Skill 条目
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreSkillItem {
+    pub id: String,
+    pub dir_name: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub repo: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub subpath: Option<String>,
+    pub git_url: String,
+    #[serde(default)]
+    pub skill_md_url: Option<String>,
+    #[serde(default)]
+    pub installs: Option<u64>,
+    pub source_id: String,
+    pub source_label: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub homepage_url: Option<String>,
+}
+
+/// Skills 商店在线轻量预览结果
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreSkillPreview {
+    pub item_id: String,
+    pub resolved_branch: Option<String>,
+    pub resolved_subpath: Option<String>,
+    pub display_name: String,
+    pub description: String,
+    pub markdown: String,
+}
+
+/// MCP 商店安装参数 / 环境变量 / 请求头声明
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreMcpFieldSpec {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub secret: bool,
+    #[serde(default)]
+    pub default_value: Option<String>,
+    /// 若为命名参数（如 `--root`），保存前缀名；位置参数则为 None
+    #[serde(default)]
+    pub arg_flag: Option<String>,
+}
+
+/// MCP 运行时分发类型
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpRuntimeKind {
+    Npm,
+    Pypi,
+    Oci,
+    Cargo,
+    Nuget,
+    RemoteHttp,
+    RemoteSse,
+    CustomStdio,
+}
+
+impl McpRuntimeKind {
+    pub fn label(&self) -> &'static str {
+        match self {
+            McpRuntimeKind::Npm => "npm (npx)",
+            McpRuntimeKind::Pypi => "PyPI (uvx)",
+            McpRuntimeKind::Oci => "Docker / OCI",
+            McpRuntimeKind::Cargo => "Cargo",
+            McpRuntimeKind::Nuget => "NuGet (dnx)",
+            McpRuntimeKind::RemoteHttp => "Remote HTTP",
+            McpRuntimeKind::RemoteSse => "Remote SSE",
+            McpRuntimeKind::CustomStdio => "Stdio",
+        }
+    }
+}
+
+/// 单个 MCP 的一种可选安装方式
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreMcpInstallOption {
+    pub id: String,
+    pub label: String,
+    pub runtime: McpRuntimeKind,
+    pub required_binary: Option<String>,
+    pub package_identifier: Option<String>,
+    pub package_version: Option<String>,
+    pub base_transport: McpTransport,
+    #[serde(default)]
+    pub env_vars: Vec<StoreMcpFieldSpec>,
+    #[serde(default)]
+    pub headers: Vec<StoreMcpFieldSpec>,
+    #[serde(default)]
+    pub arguments: Vec<StoreMcpFieldSpec>,
+}
+
+/// 商店中的单个 MCP 服务条目
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreMcpItem {
+    pub id: String,
+    pub suggested_name: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub repository_url: Option<String>,
+    #[serde(default)]
+    pub website_url: Option<String>,
+    pub source_id: String,
+    pub source_label: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub install_options: Vec<StoreMcpInstallOption>,
+    #[serde(default)]
+    pub official_registry_name: Option<String>,
+}
+
+/// Skill 来源追踪记录（持久化于 ~/.skills-manager/sources.json）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillSourceRecord {
+    pub scope_id: String,
+    pub agent_id: String,
+    pub dir_name: String,
+    pub git_url: String,
+    #[serde(default)]
+    pub github_owner_repo: Option<(String, String)>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub subpath: Option<String>,
+    #[serde(default)]
+    pub installed_commit: Option<String>,
+    #[serde(default)]
+    pub installed_content_hash: String,
+    #[serde(default)]
+    pub store_item_id: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// MCP 来源类型（用于版本检查与分类型安全更新）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum McpSourceKind {
+    OfficialRegistry {
+        registry_name: String,
+        #[serde(default)]
+        package_runtime: Option<McpRuntimeKind>,
+        #[serde(default)]
+        package_identifier: Option<String>,
+    },
+    NpmPackage {
+        package_name: String,
+    },
+    PypiPackage {
+        package_name: String,
+    },
+    DockerImage {
+        image: String,
+    },
+    RemoteRegistry {
+        registry_name: String,
+    },
+    LocalGit {
+        repo_path: PathBuf,
+    },
+}
+
+/// MCP 来源追踪记录
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpSourceRecord {
+    pub scope_id: String,
+    pub agent_id: String,
+    pub server_name: String,
+    pub source: McpSourceKind,
+    #[serde(default)]
+    pub installed_version: Option<String>,
+    #[serde(default)]
+    pub installed_url: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// 外部零侵入来源追踪数据库
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourcesRegistry {
+    #[serde(default)]
+    pub skills: BTreeMap<String, SkillSourceRecord>,
+    #[serde(default)]
+    pub mcps: BTreeMap<String, McpSourceRecord>,
+    #[serde(default)]
+    pub last_auto_check_at: Option<DateTime<Utc>>,
+}
+
+/// Skill 更新状态分类
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SkillUpdateKind {
+    UpdateAvailable,
+    UpToDate,
+    SuggestedStoreMatch { item: StoreSkillItem },
+    LocalGitAhead,
+    Untracked,
+    CheckFailed(String),
+}
+
+/// 单个已安装 Skill 的更新检查结果
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillUpdateStatus {
+    pub scope_id: String,
+    pub agent_id: String,
+    pub dir_name: String,
+    pub kind: SkillUpdateKind,
+    pub locally_modified: bool,
+    pub current_commit: Option<String>,
+    pub latest_commit: Option<String>,
+    pub latest_message: Option<String>,
+    pub source_label: Option<String>,
+    pub checked_at: DateTime<Utc>,
+}
+
+impl SkillUpdateStatus {
+    pub fn has_actionable_update(&self) -> bool {
+        matches!(
+            self.kind,
+            SkillUpdateKind::UpdateAvailable | SkillUpdateKind::LocalGitAhead
+        )
+    }
+}
+
+/// MCP 更新动作类型
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum McpUpdateAction {
+    UpgradePinnedVersion,
+    FloatingLatest,
+    RemoteConfigChanged,
+    LocalGitHintOnly,
+}
+
+/// MCP 更新状态分类
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum McpUpdateKind {
+    UpdateAvailable { action: McpUpdateAction },
+    UpToDate,
+    Untracked,
+    CheckFailed(String),
+}
+
+/// 单个已安装 MCP 的更新检查结果
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpUpdateStatus {
+    pub scope_id: String,
+    pub agent_id: String,
+    pub server_name: String,
+    pub kind: McpUpdateKind,
+    pub current_version: Option<String>,
+    pub latest_version: Option<String>,
+    pub new_remote_url: Option<String>,
+    pub source_label: Option<String>,
+    pub inferred_source: Option<McpSourceKind>,
+    pub summary: Option<String>,
+    pub checked_at: DateTime<Utc>,
+}
+
+impl McpUpdateStatus {
+    pub fn has_actionable_update(&self) -> bool {
+        matches!(self.kind, McpUpdateKind::UpdateAvailable { .. })
+    }
+}
+
+/// 一次完整工作区更新检查的聚合报告
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceUpdateReport {
+    /// key: (agent_id, dir_name.to_ascii_lowercase())
+    pub skills: BTreeMap<(String, String), SkillUpdateStatus>,
+    /// key: (agent_id, server_name.to_ascii_lowercase())
+    pub mcps: BTreeMap<(String, String), McpUpdateStatus>,
+    pub checked_at: Option<DateTime<Utc>>,
+    pub warnings: Vec<String>,
 }
 
 /// 完整工作区快照（一次扫描的聚合视图）
