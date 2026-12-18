@@ -18,20 +18,24 @@ skills-manager/
 ├── crates/
 │   ├── core/                  # skills-manager-core：纯业务逻辑引擎（零 GUI 依赖）
 │   │   └── src/
-│   │       ├── model.rs       # Agent / Scope / Skill / McpServer / Backup 核心模型
+│   │       ├── model.rs       # Agent / Scope / Skill / McpServer / Backup / Store / Update 核心模型
 │   │       ├── adapters/      # 内置 Agent 适配器与用户自定义 Agent 规则引擎
 │   │       ├── skills/        # Skills 扫描、哈希、外部隔离仓开关、跨 Agent 复制、本地/Git 安装
 │   │       ├── mcp/           # MCP 异构读写（JSON/TOML 无损）、格式转换、原生/暂存开关、协议探活
-│   │       ├── safety/        # 原子写入、滚动快照备份与回滚、系统回收站
+│   │       ├── registry/      # Skills 商店（skills.sh + 精选 + 自定义源）与 MCP 商店（官方 Registry + 精选 + 自定义源）
+│   │       ├── updater/       # 零侵入来源追踪（sources.json）、存量识别、精准更新检查与分类型安全升级
+│   │       ├── safety/        # 原子写入、可开关滚动快照、手动 ZIP 备份/恢复、系统回收站
+│   │       ├── autostart.rs   # 跨平台开机自启动（Windows 注册表 / Linux XDG / macOS LaunchAgent）
 │   │       ├── watcher.rs     # notify 防抖文件监听
-│   │       └── store.rs       # 本工具状态与设置持久化（~/.skills-manager/）
+│   │       └── store.rs       # 本工具状态、缓存、自定义数据目录引导与无损迁移
 │   └── gui/                   # skills-manager：iced 原生桌面应用
 │       └── src/
 │           ├── main.rs        # 入口、字体配置与窗口启动
 │           ├── app.rs         # Elm 状态机（State / Message / update / view / subscription）
+│           ├── tray.rs        # 跨平台系统托盘图标与菜单（Windows/macOS/Linux KSNI）
 │           ├── i18n.rs        # 中英双语文案映射
 │           ├── theme.rs       # 深色/浅色现代开发者工具主题令牌
-│           └── views/         # 侧边栏、单 Agent 视图、跨 Agent 矩阵、详情抽屉与弹窗
+│           └── views/         # 侧边栏、单 Agent 视图、跨 Agent 矩阵、Skills/MCP 商店、详情抽屉与弹窗
 └── .github/workflows/         # Windows + Linux 跨平台 CI 构建
 ```
 
@@ -80,6 +84,36 @@ skills-manager/
 ## 6. 数据安全与交互
 
 - **删除进回收站**：通过 `trash` crate 移入系统回收站（带彻底删除可选）。
-- **原子写入 + 滚动快照**：每次改写配置或覆盖 Skill 前写入 `~/.skills-manager/backups/`（默认保留最近 20 份），支持 GUI 一键恢复。
-- **文件监听**：`notify` + 500ms 防抖自动刷新界面状态。
-- **界面布局**：左侧栏（Scope + 矩阵总览 + Agent 列表 + 自定义 Agent + 备份/设置）+ 主区（单 Agent 列表 / 跨 Agent 矩阵）+ 右侧可折叠详情抽屉（`SKILL.md` Markdown 预览、MCP 编辑表单/JSON 粘贴、Tools 探活结果）。
+- **原子写入 + 可开关滚动快照 + 手动备份与恢复**：默认每次改写配置或覆盖 Skill 前写入数据目录 `backups/`（可在设置中随时开关自动快照并自定义保留 10/20/50 份），同时支持一键手动全量备份、导出 ZIP 备份包与从备份包一键恢复。
+- **自定义数据目录与桌面体验**：支持通过引导配置自定义数据目录（自动无损迁移或加载目标目录）、开机自启动以及关闭窗口时退出或最小化到系统托盘。
+- **文件监听**：`notify` + 600ms 防抖自动刷新界面状态。
+- **界面布局**：可收缩左侧栏（支持展开态与纯图标折叠态，含 Scope + 矩阵总览 + Skills/MCP 商店 + 已装 Agent 列表 + 底部同排「自定义 Agent」与「设置」）+ 自适应主区（单 Agent 列表 / 跨 Agent 动态列宽矩阵 / Skills 商店 / MCP 商店 / 极简四分组设置中心 + 顶部非阻塞后台任务条）+ 右侧自适应可折叠详情抽屉。
+
+## 7. Skills 商店与 MCP 商店规范
+
+- **Skills 商店（聚合多源）**：
+  - 实时搜索：`skills.sh` 开放搜索 API（关键词检索 + 安装热度）。
+  - 内置精选源：预置官方与社区高质量 Skills 仓库，免搜索即可浏览并支持本地缓存离线兜底。
+  - 自定义源：支持在商店页顶部管理自定义 GitHub 仓库或 JSON 索引源。
+  - 交互流程：右侧抽屉轻量在线拉取 `SKILL.md` 预览（无需整库克隆），安装时支持多选目标 Agent 与作用域，冲突复用现有「覆盖备份 / 重命名 / 跳过」弹窗。
+- **MCP 商店（官方 Registry 为主）**：
+  - 官方主源：接入 `https://registry.modelcontextprotocol.io/v0.1/servers`（免 Key、结构化 `packages` / `remotes` / 环境变量与版本号）。
+  - 内置精选 + 自定义 JSON 源：支持常用高频 MCP 直接挑选与自定义目录源扩展。
+  - 安装引导：支持选择运行方式（Remote HTTP/SSE、npm/npx、pypi/uvx、Docker 等）、交互式填写声明的环境变量/Headers/参数（敏感项脱敏）、本机运行时命令（`npx`/`uvx`/`docker`）温和检测、多 Agent 批量异构转译写入，并支持安装后一键探活验证。
+
+## 8. 零侵入来源追踪与更新引擎
+
+- **零侵入元数据**：所有安装来源记录统一保存在 `~/.skills-manager/sources.json`（原子写入），绝不修改 Agent Skill 目录或向 MCP 配置注入非标准字段；跨 Agent 复制自动继承来源记录。
+- **存量项兼容**：
+  - 存量 Skills 自动识别 `.git` 仓库信息，未记录项按名称给出「疑似商店源建议」（需用户确认绑定，不静默覆盖），详情抽屉支持手动绑定 Git / 商店更新源。
+  - 存量 MCP 自动解析 `npx`/`uvx`/`docker` 包名与版本反查 npm / PyPI / 官方 Registry，详情抽屉支持手动关联官方 Registry 条目。
+- **Skills 安全更新**：GitHub 源按 Skill 子路径精准查最新 commit（避免多 Skill 仓库误报）；通用 Git 源走 `git ls-remote` + 子目录 SHA-256 二次核验；更新前检测本地哈希，本地已修改项标出提醒并需用户确认（备份覆盖 / 跳过保留）。
+- **MCP 分类型安全更新**：
+  - 锁定版本 / Registry 追踪项：升级版本号与元数据，100% 保留用户已填写的 `env` / `headers` / 自定义 `args` / `cwd` 与开关状态，写前自动快照备份。
+  - 未锁版本 / `@latest`：展示远端最新版本号，支持「升级并锁定到最新版」或「保持浮动并刷新本地包缓存」。
+  - Remote MCP：检测 URL / 协议变更，展示变更摘要经用户确认后更新（保留已有 Headers）。
+  - 本地脚本 / Git MCP：仅检测提示有更新并可打开目录，不自动拉取或编译。
+- **触发时机、跨 Agent 联动与网络配置**：
+  - 支持随时手动「检查更新」与设置中可选的「启动后台静默检查（12h 冷却缓存）」。
+  - 单 Agent 更新时自动发现其他 Agent 中的同源同名项并支持勾选同步更新；矩阵/顶栏支持去重「一键全部更新」（同一源仅拉取一次）。
+  - 商店数据与检查结果缓存至 `~/.skills-manager/cache/`；独立设置中心的「网络与更新」支持配置可选 GitHub Token（防 60 次/小时未认证限流、支持私有库）、可选 HTTP 代理与实时连通性/配额测试，「商店源」集中管理 Skills/MCP 自定义源，「数据与快照」提供缓存统计清理与类型筛选的快照回滚。
