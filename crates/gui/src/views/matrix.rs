@@ -32,59 +32,120 @@ pub fn view_matrix<'a>(
         .map(|m| m.canonical_key())
         .collect();
 
-    let header_card = container(
+    let total_updates = app.count_actionable_updates(None);
+    let mut header_actions = row![].spacing(8).align_y(Alignment::Center);
+
+    let mut check_btn = button(
         row![
-            column![
-                row![
-                    text(s.nav_matrix)
-                        .size(21)
-                        .font(FONT_UI_BOLD)
-                        .color(tokens.text_primary),
-                    Space::with_width(Length::Fixed(8.0)),
-                    kpi_chip(
-                        detected_agents.to_string(),
-                        "Agents",
-                        tokens.text_primary,
-                        tokens,
-                    ),
-                    kpi_chip(
-                        unique_skills.len().to_string(),
-                        "Skills",
-                        tokens.text_primary,
-                        tokens,
-                    ),
-                    kpi_chip(
-                        unique_mcps.len().to_string(),
-                        "MCP",
-                        tokens.text_primary,
-                        tokens,
-                    ),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-                text(s.matrix_subtitle).size(12).color(tokens.text_muted),
-            ]
-            .spacing(6),
-            Space::with_width(Length::Fill),
-            button(
-                row![
-                    ui_icon(UiIcon::Plus, 13.0, tokens.primary_fg),
-                    text(s.btn_install_skill.trim_start_matches("+ "))
-                        .size(12)
-                        .font(FONT_UI_BOLD),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .padding([8, 15])
-            .style(primary_button_style(tokens))
-            .on_press(Message::OpenInstallModal),
+            ui_icon(UiIcon::Upgrade, 13.0, tokens.text_secondary),
+            text(if app.checking_updates {
+                s.btn_checking_updates
+            } else {
+                s.btn_check_updates
+            })
+            .size(12)
+            .wrapping(text::Wrapping::None),
         ]
+        .spacing(5)
         .align_y(Alignment::Center),
     )
-    .padding([16, 20])
-    .width(Length::Fill)
-    .style(hero_panel_style(tokens));
+    .padding([8, 12])
+    .style(subtle_button_style(tokens, false));
+    if !app.checking_updates {
+        check_btn = check_btn.on_press(Message::CheckUpdatesNow);
+    }
+    header_actions = header_actions.push(check_btn);
+
+    if total_updates > 0 {
+        let mut update_all_btn = button(
+            row![
+                ui_icon(UiIcon::Upgrade, 13.0, tokens.primary_fg),
+                text(if app.updating_in_progress {
+                    s.btn_updating.to_string()
+                } else {
+                    format!("{} ({total_updates})", s.btn_update_all)
+                })
+                .size(12)
+                .font(FONT_UI_BOLD)
+                .wrapping(text::Wrapping::None),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 14])
+        .style(primary_button_style(tokens));
+        if !app.updating_in_progress {
+            update_all_btn = update_all_btn.on_press(Message::UpdateAllAvailable {
+                agent_filter: None,
+            });
+        }
+        header_actions = header_actions.push(update_all_btn);
+    }
+
+    header_actions = header_actions.push(
+        button(
+            row![
+                ui_icon(UiIcon::Plus, 13.0, tokens.primary_fg),
+                text(s.btn_install_skill.trim_start_matches("+ "))
+                    .size(12)
+                    .font(FONT_UI_BOLD)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 15])
+        .style(primary_button_style(tokens))
+        .on_press(Message::OpenInstallModal),
+    );
+
+    let title_col = column![
+        row![
+            text(s.nav_matrix)
+                .size(20)
+                .font(FONT_UI_BOLD)
+                .color(tokens.text_primary)
+                .wrapping(text::Wrapping::None),
+            Space::with_width(Length::Fixed(6.0)),
+            kpi_chip(
+                detected_agents.to_string(),
+                "Agents",
+                tokens.text_primary,
+                tokens,
+            ),
+            kpi_chip(
+                unique_skills.len().to_string(),
+                "Skills",
+                tokens.text_primary,
+                tokens,
+            ),
+            kpi_chip(
+                unique_mcps.len().to_string(),
+                "MCP",
+                tokens.text_primary,
+                tokens,
+            ),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+        text(s.matrix_subtitle).size(12).color(tokens.text_muted),
+    ]
+    .spacing(6)
+    .width(Length::Fill);
+
+    let header_inner: Element<'a, Message> = if app.main_content_width() < 920.0 {
+        column![title_col, header_actions].spacing(10).into()
+    } else {
+        row![title_col, header_actions]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into()
+    };
+
+    let header_card = container(header_inner)
+        .padding([16, 20])
+        .width(Length::Fill)
+        .style(hero_panel_style(tokens));
 
     let seg_tabs = container(
         row![
@@ -193,8 +254,7 @@ fn view_skills_matrix_grid<'a>(
         .into();
     }
 
-    let skill_col_w = 256.0;
-    let agent_col_w = 132.0;
+    let (skill_col_w, agent_col_w) = compute_matrix_col_widths(app.main_content_width(), agents.len());
 
     let mut header_row = row![
         container(
@@ -256,6 +316,13 @@ fn view_skills_matrix_grid<'a>(
                 .or_insert(e);
         }
 
+        let has_update = entries.iter().any(|e| {
+            app.update_report
+                .skills
+                .get(&(e.agent_id.clone(), e.canonical_key()))
+                .is_some_and(|st| st.has_actionable_update())
+        });
+
         let mut name_col = column![
             ui_text(&best_source.display_name)
                 .size(13)
@@ -267,12 +334,23 @@ fn view_skills_matrix_grid<'a>(
         ]
         .spacing(2);
 
-        if has_diff {
-            name_col = name_col.push(
-                container(text(s.badge_diff).size(10).color(tokens.warning))
-                    .padding([1, 7])
-                    .style(pill_badge_style(tokens.warning_soft, tokens.warning)),
-            );
+        if has_diff || has_update {
+            let mut pills = row![].spacing(4);
+            if has_update {
+                pills = pills.push(
+                    container(text(format!("↑ {}", s.badge_update_avail)).size(10).color(tokens.accent))
+                        .padding([1, 7])
+                        .style(pill_badge_style(tokens.accent_soft, tokens.accent)),
+                );
+            }
+            if has_diff {
+                pills = pills.push(
+                    container(text(s.badge_diff).size(10).color(tokens.warning))
+                        .padding([1, 7])
+                        .style(pill_badge_style(tokens.warning_soft, tokens.warning)),
+                );
+            }
+            name_col = name_col.push(pills);
         }
 
         let name_btn = button(name_col)
@@ -421,8 +499,7 @@ fn view_mcp_matrix_grid<'a>(
         .into();
     }
 
-    let name_col_w = 256.0;
-    let agent_col_w = 132.0;
+    let (name_col_w, agent_col_w) = compute_matrix_col_widths(app.main_content_width(), agents.len());
 
     let mut header_row = row![
         container(
@@ -473,19 +550,43 @@ fn view_mcp_matrix_grid<'a>(
             by_agent.insert(e.agent_id.as_str(), e);
         }
 
+        let mcp_has_update = entries.iter().any(|e| {
+            app.update_report
+                .mcps
+                .get(&(e.agent_id.clone(), e.canonical_key()))
+                .is_some_and(|st| st.has_actionable_update())
+        });
+
+        let mut badges = row![
+            container(
+                mono_text(best.transport.kind_label())
+                    .size(10)
+                    .color(tokens.text_secondary)
+            )
+            .padding([1, 6])
+            .style(pill_badge_style(tokens.bg_recessed, tokens.border_strong)),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center);
+        if mcp_has_update {
+            badges = badges.push(
+                container(
+                    text(format!("↑ {}", s.badge_update_avail))
+                        .size(10)
+                        .color(tokens.accent),
+                )
+                .padding([1, 6])
+                .style(pill_badge_style(tokens.accent_soft, tokens.accent)),
+            );
+        }
+
         let name_btn = button(
             column![
                 ui_text(&best.name)
                     .size(13)
                     .font(FONT_UI_BOLD)
                     .color(tokens.text_primary),
-                container(
-                    mono_text(best.transport.kind_label())
-                        .size(10)
-                        .color(tokens.text_secondary)
-                )
-                .padding([1, 6])
-                .style(pill_badge_style(tokens.bg_recessed, tokens.border_strong)),
+                badges,
             ]
             .spacing(4),
         )
@@ -566,4 +667,22 @@ fn view_mcp_matrix_grid<'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
+}
+
+/// 根据当前主区可用宽度动态分配矩阵名称列与各 Agent 列宽，消除宽屏右侧大块留白，并在 Agent 众多时自动启用横向滚动
+fn compute_matrix_col_widths(main_width: f32, agent_count: usize) -> (f32, f32) {
+    let avail = (main_width - 26.0).max(520.0);
+    let n = agent_count.max(1) as f32;
+    let row_overhead = 22.0 + n * 6.0;
+    let min_name = 220.0_f32;
+    let min_agent = 114.0_f32;
+    if avail >= min_name + n * min_agent + row_overhead {
+        let name_w = (avail * 0.28).clamp(240.0, 360.0);
+        let agent_w = ((avail - name_w - row_overhead) / n)
+            .floor()
+            .max(min_agent);
+        (name_w, agent_w)
+    } else {
+        (228.0, 122.0)
+    }
 }

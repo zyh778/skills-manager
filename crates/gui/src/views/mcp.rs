@@ -17,7 +17,9 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Length};
 use skills_manager_core::mcp::mask_value_if_sensitive;
-use skills_manager_core::{AgentProfile, McpServerEntry, McpTransport, Scope};
+use skills_manager_core::{
+    AgentProfile, McpServerEntry, McpTransport, McpUpdateAction, McpUpdateKind, Scope,
+};
 
 /// 单 Agent 下的 MCP 列表视图
 pub fn view_agent_mcp_panel<'a>(
@@ -123,6 +125,10 @@ pub fn view_agent_mcp_panel<'a>(
             let selected = app.selected_mcp_key.as_ref() == Some(&key);
             let probing = app.probing_mcps.contains(&key);
             let probe_res = app.probe_results.get(&key);
+            let update_status = app
+                .update_report
+                .mcps
+                .get(&(srv.agent_id.clone(), srv.canonical_key()));
 
             let (status_text, status_fg, status_bg) = if srv.enabled {
                 (s.status_enabled, tokens.success, tokens.success_soft)
@@ -132,40 +138,48 @@ pub fn view_agent_mcp_panel<'a>(
                 (s.status_disabled, tokens.text_muted, tokens.bg_recessed)
             };
 
-            let mut title_row = row![
-                ui_text(&srv.name)
-                    .size(14)
-                    .font(FONT_UI_BOLD)
-                    .color(tokens.text_primary),
+            let mut badge_row = row![
                 container(
                     mono_text(srv.transport.kind_label())
                         .size(10)
                         .color(tokens.text_secondary)
+                        .wrapping(text::Wrapping::None),
                 )
                 .padding([2, 7])
                 .style(pill_badge_style(tokens.bg_recessed, tokens.border_strong)),
-                container(text(status_text).size(10).color(status_fg))
-                    .padding([2, 7])
-                    .style(pill_badge_style(status_bg, status_fg)),
+                container(
+                    text(status_text)
+                        .size(10)
+                        .color(status_fg)
+                        .wrapping(text::Wrapping::None),
+                )
+                .padding([2, 7])
+                .style(pill_badge_style(status_bg, status_fg)),
             ]
-            .spacing(8)
+            .spacing(6)
             .align_y(Alignment::Center);
 
             if probing {
-                title_row = title_row.push(
-                    container(text(s.btn_probing).size(10).color(tokens.accent))
-                        .padding([2, 7])
-                        .style(pill_badge_style(tokens.accent_soft, tokens.accent)),
+                badge_row = badge_row.push(
+                    container(
+                        text(s.btn_probing)
+                            .size(10)
+                            .color(tokens.accent)
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .padding([2, 7])
+                    .style(pill_badge_style(tokens.accent_soft, tokens.accent)),
                 );
             } else if let Some(res) = probe_res {
                 if res.ok {
-                    title_row = title_row.push(
+                    badge_row = badge_row.push(
                         container(
                             row![
                                 ui_icon(UiIcon::Check, 10.0, tokens.success),
                                 mono_text(format!("{} tools · {}ms", res.tools.len(), res.latency_ms))
                                     .size(10)
-                                    .color(tokens.success),
+                                    .color(tokens.success)
+                                    .wrapping(text::Wrapping::None),
                             ]
                             .spacing(4)
                             .align_y(Alignment::Center),
@@ -174,23 +188,63 @@ pub fn view_agent_mcp_panel<'a>(
                         .style(pill_badge_style(tokens.success_soft, tokens.success)),
                     );
                 } else if res.auth_required {
-                    title_row = title_row.push(
-                        container(text(s.mcp_auth_required).size(10).color(tokens.warning))
-                            .padding([2, 7])
-                            .style(pill_badge_style(tokens.warning_soft, tokens.warning)),
+                    badge_row = badge_row.push(
+                        container(
+                            text(s.mcp_auth_required)
+                                .size(10)
+                                .color(tokens.warning)
+                                .wrapping(text::Wrapping::None),
+                        )
+                        .padding([2, 7])
+                        .style(pill_badge_style(tokens.warning_soft, tokens.warning)),
                     );
                 } else {
-                    title_row = title_row.push(
+                    badge_row = badge_row.push(
                         container(
                             row![
                                 ui_icon(UiIcon::X, 10.0, tokens.danger),
-                                text("Probe Failed").size(10).color(tokens.danger),
+                                text("Probe Failed")
+                                    .size(10)
+                                    .color(tokens.danger)
+                                    .wrapping(text::Wrapping::None),
                             ]
                             .spacing(4)
                             .align_y(Alignment::Center),
                         )
                         .padding([2, 7])
                         .style(pill_badge_style(tokens.danger_soft, tokens.danger)),
+                    );
+                }
+            }
+
+            if let Some(st) = update_status {
+                if let McpUpdateKind::UpdateAvailable { action } = st.kind {
+                    let lbl = match action {
+                        McpUpdateAction::FloatingLatest => {
+                            if let Some(v) = &st.latest_version {
+                                format!("↑ v{v} {}", s.badge_floating_latest)
+                            } else {
+                                s.badge_floating_latest.to_string()
+                            }
+                        }
+                        McpUpdateAction::LocalGitHintOnly => "Git ↑".to_string(),
+                        _ => {
+                            if let Some(v) = &st.latest_version {
+                                format!("↑ v{v}")
+                            } else {
+                                format!("↑ {}", s.badge_update_avail)
+                            }
+                        }
+                    };
+                    badge_row = badge_row.push(
+                        container(
+                            mono_text(lbl)
+                                .size(10)
+                                .color(tokens.accent)
+                                .wrapping(text::Wrapping::None),
+                        )
+                        .padding([2, 7])
+                        .style(pill_badge_style(tokens.accent_soft, tokens.accent)),
                     );
                 }
             }
@@ -209,12 +263,16 @@ pub fn view_agent_mcp_panel<'a>(
 
             let info_btn = button(
                 column![
-                    title_row,
+                    ui_text(&srv.name)
+                        .size(14)
+                        .font(FONT_UI_BOLD)
+                        .color(tokens.text_primary),
+                    badge_row,
                     mono_text(subtitle)
                         .size(11)
                         .color(tokens.text_secondary),
                 ]
-                .spacing(5),
+                .spacing(4),
             )
             .width(Length::Fill)
             .padding([4, 6])
@@ -246,48 +304,74 @@ pub fn view_agent_mcp_panel<'a>(
                 probe_btn = probe_btn.on_press(Message::ProbeMcp(srv.clone()));
             }
 
-            let actions = row![
-                probe_btn,
-                button(
-                    row![
-                        ui_icon(UiIcon::Power, 12.0, toggle_icon_color),
-                        text(toggle_lbl).size(11),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-                )
-                .padding([6, 10])
-                .style(subtle_button_style(tokens, false))
-                .on_press(Message::ToggleMcp {
-                    agent_id: srv.agent_id.clone(),
-                    server_name: srv.name.clone(),
-                    target_enabled: !srv.enabled,
-                }),
-                button(
-                    row![
-                        ui_icon(UiIcon::Copy, 12.0, tokens.text_secondary),
-                        text(s.btn_copy_to).size(11),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-                )
-                .padding([6, 10])
-                .style(subtle_button_style(tokens, false))
-                .on_press(Message::OpenCopyMcpModal(srv.clone())),
-                button(ui_icon(UiIcon::Edit, 13.0, tokens.text_secondary))
-                    .padding([6, 8])
+            let mut actions = row![].spacing(6).align_y(Alignment::Center);
+            if let Some(st) = update_status {
+                if st.has_actionable_update() {
+                    actions = actions.push(
+                        button(
+                            row![
+                                ui_icon(UiIcon::Upgrade, 12.0, tokens.accent),
+                                text(s.btn_update_now).size(11).color(tokens.accent),
+                            ]
+                            .spacing(4)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([6, 10])
+                        .style(subtle_button_style(tokens, false))
+                        .on_press(Message::OpenUpdateMcpModal {
+                            entry: srv.clone(),
+                            status: st.clone(),
+                        }),
+                    );
+                }
+            }
+            actions = actions
+                .push(probe_btn)
+                .push(
+                    button(
+                        row![
+                            ui_icon(UiIcon::Power, 12.0, toggle_icon_color),
+                            text(toggle_lbl).size(11),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([6, 10])
                     .style(subtle_button_style(tokens, false))
-                    .on_press(Message::OpenMcpEditModal(srv.clone())),
-                button(ui_icon(UiIcon::Trash, 13.0, tokens.text_muted))
-                    .padding([6, 8])
-                    .style(ghost_danger_button_style(tokens))
-                    .on_press(Message::DeleteMcp {
+                    .on_press(Message::ToggleMcp {
                         agent_id: srv.agent_id.clone(),
                         server_name: srv.name.clone(),
+                        target_enabled: !srv.enabled,
                     }),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center);
+                )
+                .push(
+                    button(
+                        row![
+                            ui_icon(UiIcon::Copy, 12.0, tokens.text_secondary),
+                            text(s.btn_copy_to).size(11),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([6, 10])
+                    .style(subtle_button_style(tokens, false))
+                    .on_press(Message::OpenCopyMcpModal(srv.clone())),
+                )
+                .push(
+                    button(ui_icon(UiIcon::Edit, 13.0, tokens.text_secondary))
+                        .padding([6, 8])
+                        .style(subtle_button_style(tokens, false))
+                        .on_press(Message::OpenMcpEditModal(srv.clone())),
+                )
+                .push(
+                    button(ui_icon(UiIcon::Trash, 13.0, tokens.text_muted))
+                        .padding([6, 8])
+                        .style(ghost_danger_button_style(tokens))
+                        .on_press(Message::DeleteMcp {
+                            agent_id: srv.agent_id.clone(),
+                            server_name: srv.name.clone(),
+                        }),
+                );
 
             let card = container(row![info_btn, actions].spacing(10).align_y(Alignment::Center))
                 .width(Length::Fill)
@@ -436,6 +520,107 @@ pub fn view_mcp_detail_drawer<'a>(
         .width(Length::Fill)
         .style(surface_card_style(tokens, false));
 
+    let mcp_update = app
+        .update_report
+        .mcps
+        .get(&(srv.agent_id.clone(), srv.canonical_key()));
+    let mut update_col = column![
+        row![
+            section_eyebrow(s.detail_update_section, tokens),
+            Space::with_width(Length::Fill),
+            button(
+                row![
+                    ui_icon(UiIcon::Link, 11.0, tokens.text_secondary),
+                    text(s.btn_bind_source).size(10),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([3, 8])
+            .style(subtle_button_style(tokens, false))
+            .on_press(Message::OpenBindMcpSourceModal(srv.clone())),
+        ]
+        .align_y(Alignment::Center),
+    ]
+    .spacing(6);
+
+    if let Some(st) = mcp_update {
+        if let Some(src_lbl) = &st.source_label {
+            update_col = update_col.push(
+                mono_text(src_lbl)
+                    .size(11)
+                    .color(tokens.text_secondary),
+            );
+        }
+        match &st.kind {
+            McpUpdateKind::UpdateAvailable { .. } => {
+                let ver_text = format!(
+                    "{} → {}",
+                    st.current_version.as_deref().unwrap_or("latest"),
+                    st.latest_version.as_deref().unwrap_or("new")
+                );
+                update_col = update_col.push(
+                    row![
+                        container(mono_text(ver_text).size(10).color(tokens.accent))
+                            .padding([2, 7])
+                            .style(pill_badge_style(tokens.accent_soft, tokens.accent)),
+                        Space::with_width(Length::Fill),
+                        button(
+                            row![
+                                ui_icon(UiIcon::Upgrade, 11.0, tokens.primary_fg),
+                                text(s.btn_update_now).size(11).font(FONT_UI_BOLD),
+                            ]
+                            .spacing(4)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([5, 11])
+                        .style(primary_button_style(tokens))
+                        .on_press(Message::OpenUpdateMcpModal {
+                            entry: srv.clone(),
+                            status: st.clone(),
+                        }),
+                    ]
+                    .align_y(Alignment::Center),
+                );
+            }
+            McpUpdateKind::UpToDate => {
+                update_col = update_col.push(
+                    text(format!(
+                        "✓ {} {}",
+                        s.badge_up_to_date,
+                        st.current_version
+                            .as_deref()
+                            .map(|v| format!("(v{v})"))
+                            .unwrap_or_default()
+                    ))
+                    .size(11)
+                    .color(tokens.success),
+                );
+            }
+            McpUpdateKind::CheckFailed(err) => {
+                update_col = update_col.push(ui_text(err).size(11).color(tokens.warning));
+            }
+            McpUpdateKind::Untracked => {
+                update_col = update_col.push(
+                    text(s.detail_untracked_hint)
+                        .size(11)
+                        .color(tokens.text_muted),
+                );
+            }
+        }
+    } else {
+        update_col = update_col.push(
+            text(s.detail_untracked_hint)
+                .size(11)
+                .color(tokens.text_muted),
+        );
+    }
+
+    let update_box = container(update_col)
+        .padding(13)
+        .width(Length::Fill)
+        .style(surface_card_style(tokens, false));
+
     let mut probe_col = column![section_eyebrow(s.mcp_probe_section, tokens)].spacing(7);
 
     if probing {
@@ -516,6 +701,7 @@ pub fn view_mcp_detail_drawer<'a>(
         header,
         divider(tokens),
         meta_box,
+        update_box,
         kv_box,
         scrollable(probe_col)
             .style(thin_scrollable_style(tokens))
@@ -527,7 +713,7 @@ pub fn view_mcp_detail_drawer<'a>(
 
     Some(
         container(body)
-            .width(Length::Fixed(436.0))
+            .width(Length::Fixed(app.drawer_width()))
             .height(Length::Fill)
             .style(drawer_style(tokens))
             .into(),

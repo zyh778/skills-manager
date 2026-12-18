@@ -16,6 +16,7 @@ image.workspace = true
 tokio.workspace = true
 rfd.workspace = true
 open.workspace = true
+tray-icon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true

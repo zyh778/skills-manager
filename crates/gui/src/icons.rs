@@ -41,6 +41,15 @@ const UI_SHIELD: &[u8] = include_bytes!("../assets/ui/shield.svg");
 const UI_CHECK: &[u8] = include_bytes!("../assets/ui/check.svg");
 const UI_X: &[u8] = include_bytes!("../assets/ui/x.svg");
 const UI_POWER: &[u8] = include_bytes!("../assets/ui/power.svg");
+const UI_STORE: &[u8] = include_bytes!("../assets/ui/store.svg");
+const UI_PACKAGE: &[u8] = include_bytes!("../assets/ui/package.svg");
+const UI_DOWNLOAD: &[u8] = include_bytes!("../assets/ui/download.svg");
+const UI_UPGRADE: &[u8] = include_bytes!("../assets/ui/upgrade.svg");
+const UI_SETTINGS: &[u8] = include_bytes!("../assets/ui/settings.svg");
+const UI_LINK: &[u8] = include_bytes!("../assets/ui/link.svg");
+const UI_SIDEBAR_COLLAPSE: &[u8] = include_bytes!("../assets/ui/sidebar-collapse.svg");
+const UI_SIDEBAR_EXPAND: &[u8] = include_bytes!("../assets/ui/sidebar-expand.svg");
+const UI_ARCHIVE: &[u8] = include_bytes!("../assets/ui/archive.svg");
 
 #[derive(Debug, Clone, Copy)]
 pub enum UiIcon {
@@ -60,13 +69,28 @@ pub enum UiIcon {
     Check,
     X,
     Power,
+    Store,
+    Package,
+    Download,
+    Upgrade,
+    Settings,
+    Link,
+    SidebarCollapse,
+    SidebarExpand,
+    Archive,
+}
+
+/// 将品牌 Logo 解码为 RGBA 像素数据（供窗口与系统托盘图标共用）
+pub fn load_tray_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
+    let img = ::image::load_from_memory(APP_LOGO_PNG).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    Some((img.into_raw(), w, h))
 }
 
 /// 将品牌 Logo 解码为 OS 窗口/任务栏原生图标
 pub fn load_window_icon() -> Option<iced::window::Icon> {
-    let img = ::image::load_from_memory(APP_LOGO_PNG).ok()?.into_rgba8();
-    let (w, h) = img.dimensions();
-    iced::window::icon::from_rgba(img.into_raw(), w, h).ok()
+    let (rgba, w, h) = load_tray_icon_rgba()?;
+    iced::window::icon::from_rgba(rgba, w, h).ok()
 }
 
 /// 侧边栏与欢迎区品牌 Logo（纯矢量 SVG，任意 DPI 清晰锐利）
@@ -107,6 +131,15 @@ pub fn ui_icon<'a, M: 'a>(icon: UiIcon, size: f32, color: Color) -> Element<'a, 
         UiIcon::Check => UI_CHECK,
         UiIcon::X => UI_X,
         UiIcon::Power => UI_POWER,
+        UiIcon::Store => UI_STORE,
+        UiIcon::Package => UI_PACKAGE,
+        UiIcon::Download => UI_DOWNLOAD,
+        UiIcon::Upgrade => UI_UPGRADE,
+        UiIcon::Settings => UI_SETTINGS,
+        UiIcon::Link => UI_LINK,
+        UiIcon::SidebarCollapse => UI_SIDEBAR_COLLAPSE,
+        UiIcon::SidebarExpand => UI_SIDEBAR_EXPAND,
+        UiIcon::Archive => UI_ARCHIVE,
     };
 
     svg(svg::Handle::from_memory(bytes))
@@ -258,6 +291,15 @@ mod tests {
             ICON_CLINE_ROO,
             ICON_SHARED_AGENTS,
             ICON_CUSTOM_AGENT,
+            UI_STORE,
+            UI_PACKAGE,
+            UI_DOWNLOAD,
+            UI_UPGRADE,
+            UI_SETTINGS,
+            UI_LINK,
+            UI_SIDEBAR_COLLAPSE,
+            UI_SIDEBAR_EXPAND,
+            UI_ARCHIVE,
         ] {
             let text = std::str::from_utf8(svg_bytes).expect("SVG must be valid UTF-8");
             assert!(text.contains("<svg"), "missing <svg tag");
