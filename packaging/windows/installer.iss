@@ -1,11 +1,11 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.0"
+  #define MyAppVersion "0.2.1"
 #endif
 #ifndef MyNumericVersion
-  #define MyNumericVersion "0.2.0.0"
+  #define MyNumericVersion "0.2.1.0"
 #endif
 #ifndef MyAppTag
-  #define MyAppTag "v0.2.0"
+  #define MyAppTag "v0.2.1"
 #endif
 #ifndef SourceExe
   #define SourceExe "..\..\target\x86_64-pc-windows-msvc\release\skills-manager.exe"
@@ -14,7 +14,7 @@
   #define OutputDir "..\..\dist"
 #endif
 #ifndef OutputBaseFilename
-  #define OutputBaseFilename "skills-manager-v0.2.0-windows-amd64-setup"
+  #define OutputBaseFilename "skills-manager-v0.2.1-windows-amd64-setup"
 #endif
 
 [Setup]

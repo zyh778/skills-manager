@@ -1,0 +1,4 @@
+# Avoid GNU binutils ld.exe PE/.idata relocation crash (0xc0000005) when
+# linking Rust std imports together with windows_x86_64_gnu import libraries.
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]
