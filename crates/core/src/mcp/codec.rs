@@ -98,11 +98,14 @@ pub fn remove_native_mcp_entry(agent: &AgentProfile, server_name: &str) -> Resul
     }
 }
 
+/// 解析后的单条 MCP 粘贴片段条目：(名称, 传输配置, 保留扩展字段)
+pub type ParsedMcpSnippetItem = (String, McpTransport, BTreeMap<String, Value>);
+
 /// 粘贴片段智能导入：自动识别常见 JSON (mcpServers/servers/mcp/单对象) 或 Codex TOML
 pub fn parse_mcp_snippet(
     raw: &str,
     fallback_name: Option<&str>,
-) -> Result<Vec<(String, McpTransport, BTreeMap<String, Value>)>> {
+) -> Result<Vec<ParsedMcpSnippetItem>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(CoreError::InvalidInput("粘贴内容不能为空".to_string()));
@@ -173,7 +176,7 @@ pub fn parse_mcp_snippet(
 fn parse_server_object_map(
     map: &Map<String, Value>,
     is_opencode: bool,
-) -> Result<Vec<(String, McpTransport, BTreeMap<String, Value>)>> {
+) -> Result<Vec<ParsedMcpSnippetItem>> {
     let mut out = Vec::new();
     for (name, val) in map {
         if let Some(obj) = val.as_object() {
@@ -461,6 +464,7 @@ fn parse_json_map(
                 transport,
                 enabled,
                 disabled_via_stash: false,
+                managed: false,
                 extra_fields,
                 config_path: path.to_path_buf(),
             });
@@ -650,6 +654,7 @@ fn parse_codex_toml(
                 transport,
                 enabled,
                 disabled_via_stash: false,
+                managed: false,
                 extra_fields,
                 config_path: path.to_path_buf(),
             });

@@ -166,6 +166,18 @@ impl AppPaths {
         self.root.join("sources.json")
     }
 
+    pub fn managed_state_file(&self) -> PathBuf {
+        self.root.join("managed.json")
+    }
+
+    pub fn managed_skills_dir(&self) -> PathBuf {
+        self.root.join("skills")
+    }
+
+    pub fn managed_mcp_dir(&self) -> PathBuf {
+        self.root.join("mcp")
+    }
+
     pub fn cache_dir(&self) -> PathBuf {
         self.root.join("cache")
     }
@@ -182,9 +194,17 @@ impl AppPaths {
         }
         Ok(())
     }
+
+    pub fn ensure_managed_dirs(&self) -> Result<()> {
+        self.ensure_dirs()?;
+        for dir in [self.managed_skills_dir(), self.managed_mcp_dir()] {
+            fs::create_dir_all(&dir).map_err(|e| CoreError::io(&dir, e))?;
+        }
+        Ok(())
+    }
 }
 
-/// 原子写入文本文件（同目录临时文件 + 替换）
+/// 原子写入文本文件（同目录临时文件 + 替换；Windows 下对 Defender/索引器短暂占用自动重试）
 pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| CoreError::io(parent, e))?;
@@ -194,9 +214,38 @@ pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> Result<()> {
     use std::io::Write;
     temp.write_all(data).map_err(|e| CoreError::io(path, e))?;
     temp.flush().map_err(|e| CoreError::io(path, e))?;
-    temp.persist(path)
-        .map_err(|e| CoreError::io(path, e.error))?;
-    Ok(())
+
+    #[cfg(windows)]
+    {
+        let mut cur = temp;
+        let delays_ms = [10u64, 25, 50, 100, 150];
+        for (idx, delay) in delays_ms.iter().enumerate() {
+            match cur.persist(path) {
+                Ok(_) => return Ok(()),
+                Err(pe) => {
+                    let transient = pe.error.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(pe.error.raw_os_error(), Some(5) | Some(32));
+                    if !transient || idx + 1 == delays_ms.len() {
+                        // 最后一次尝试：直接覆盖写入作为兜底（防止重命名句柄瞬时锁死）
+                        if transient && fs::write(path, data).is_ok() {
+                            return Ok(());
+                        }
+                        return Err(CoreError::io(path, pe.error));
+                    }
+                    cur = pe.file;
+                    std::thread::sleep(std::time::Duration::from_millis(*delay));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        temp.persist(path)
+            .map_err(|e| CoreError::io(path, e.error))?;
+        Ok(())
+    }
 }
 
 pub fn load_settings(paths: &AppPaths) -> Result<AppSettings> {
@@ -325,11 +374,24 @@ pub fn migrate_data_dir(old_paths: &AppPaths, target_root: &Path) -> Result<Data
     for (src, dst) in [
         (old_paths.settings_file(), new_paths.settings_file()),
         (old_paths.sources_file(), new_paths.sources_file()),
+        (
+            old_paths.managed_state_file(),
+            new_paths.managed_state_file(),
+        ),
     ] {
         if src.is_file() {
             let bytes = fs::read(&src).map_err(|e| CoreError::io(&src, e))?;
             atomic_write_bytes(&dst, &bytes)?;
         }
+    }
+
+    let old_managed_skills = old_paths.managed_skills_dir();
+    if old_managed_skills.is_dir() {
+        copy_tree_verbatim(&old_managed_skills, &new_paths.managed_skills_dir())?;
+    }
+    let old_managed_mcp = old_paths.managed_mcp_dir();
+    if old_managed_mcp.is_dir() {
+        copy_tree_verbatim(&old_managed_mcp, &new_paths.managed_mcp_dir())?;
     }
 
     let old_vault = old_paths.root.join("vault");
@@ -413,8 +475,10 @@ mod tests {
         let new_root = temp.path().join("new-data");
 
         let old_paths = AppPaths::with_root(old_root.clone());
-        let mut settings = AppSettings::default();
-        settings.auto_backup = false;
+        let settings = AppSettings {
+            auto_backup: false,
+            ..Default::default()
+        };
         save_settings(&old_paths, &settings).unwrap();
 
         // 模拟一条快照并验证迁移后 backup_path 重写至新目录

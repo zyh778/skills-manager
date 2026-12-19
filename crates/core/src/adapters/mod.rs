@@ -80,4 +80,32 @@ mod tests {
         assert!(agents.iter().find(|a| a.id == "shared-agents").unwrap().detected);
         assert!(!agents.iter().find(|a| a.id == "cursor").unwrap().detected);
     }
+
+    #[test]
+    fn project_scope_retains_host_installed_agents_with_project_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let env = EnvPaths::for_test(temp.path());
+        // 本机已装 Claude Code 与 Codex，但新建项目目录尚为空
+        fs::create_dir_all(env.home.join(".claude").join("skills")).unwrap();
+        fs::create_dir_all(env.home.join(".codex").join("skills")).unwrap();
+        let empty_project = temp.path().join("fresh-project");
+        fs::create_dir_all(&empty_project).unwrap();
+
+        let agents = discover_agents(&env, &Scope::Project(empty_project.clone()), &[]);
+        let claude = agents.iter().find(|a| a.id == "claude-code").unwrap();
+        let codex = agents.iter().find(|a| a.id == "codex").unwrap();
+        let cursor = agents.iter().find(|a| a.id == "cursor").unwrap();
+
+        assert!(claude.detected);
+        assert!(codex.detected);
+        assert!(!cursor.detected);
+        assert_eq!(
+            claude.primary_skills_dir.as_deref(),
+            Some(empty_project.join(".claude").join("skills").as_path())
+        );
+        assert_eq!(
+            claude.mcp_config_path.as_deref(),
+            Some(empty_project.join(".mcp.json").as_path())
+        );
+    }
 }

@@ -52,6 +52,9 @@ pub fn parse_skill_markdown(content: &str, fallback_dir_name: &str) -> (String, 
                 let after_sep = &after[nl + 1..];
                 if let Some(nl2) = after_sep.find('\n') {
                     body = &after_sep[nl2 + 1..];
+                } else {
+                    // 文件在关闭分隔符 `---` 处直接结束（无尾随换行）
+                    body = "";
                 }
             }
         }
@@ -236,10 +239,15 @@ fn compute_fast_scan_stats(skill_dir: &Path, skill_md_bytes: &[u8]) -> (String, 
     (hex::encode(hasher.finalize()), files.len().max(1), total_bytes)
 }
 
+/// 计算单个 Skill 目录在扫描器口径下的 `(hash, file_count, total_bytes)`（用于跨 Agent 预热共享缓存）
+pub fn compute_skill_scan_entry_stats(skill_dir: &Path) -> (String, usize, u64) {
+    let md_bytes = fs::read(skill_dir.join("SKILL.md")).unwrap_or_default();
+    compute_fast_scan_stats(skill_dir, &md_bytes)
+}
+
 /// O(1) 计算单个 Skill 目录在扫描器口径下的内容指纹（无需重新扫描整个 Agent 全部 Skill）
 pub fn compute_skill_scan_hash(skill_dir: &Path) -> String {
-    let md_bytes = fs::read(skill_dir.join("SKILL.md")).unwrap_or_default();
-    compute_fast_scan_stats(skill_dir, &md_bytes).0
+    compute_skill_scan_entry_stats(skill_dir).0
 }
 
 fn compute_cached_stats(
@@ -260,12 +268,14 @@ fn compute_cached_stats(
     computed
 }
 
-fn detect_origin(path: &Path) -> SkillOrigin {
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            let target = fs::read_link(path).unwrap_or_else(|_| path.to_path_buf());
-            return SkillOrigin::Symlink { target };
-        }
+fn detect_origin(app_paths: &AppPaths, path: &Path) -> SkillOrigin {
+    if let Some((target, link_kind)) = crate::managed::detect_managed_skill_link(app_paths, path) {
+        return SkillOrigin::Managed { target, link_kind };
+    }
+    if crate::safety::is_symlink(path) {
+        let target =
+            crate::safety::read_link_target(path).unwrap_or_else(|| path.to_path_buf());
+        return SkillOrigin::Symlink { target };
     }
     SkillOrigin::Native
 }
@@ -314,19 +324,32 @@ fn build_skill_entry(
     })
 }
 
-/// 扫描单个 Agent 的所有 Skills（已启用目录 + 外部隔离仓禁用项 + 插件只读内嵌项）
+/// 扫描单个 Agent 的所有 Skills（已启用目录 + 托管禁用项 + 外部隔离仓禁用项 + 插件只读内嵌项）
 pub fn scan_agent_skills(
     app_paths: &AppPaths,
     agent: &AgentProfile,
     scope: &Scope,
 ) -> Vec<SkillEntry> {
+    let managed = crate::managed::load_managed_state(app_paths).unwrap_or_default();
     let mut cache = HashMap::new();
-    scan_agent_skills_with_cache(app_paths, agent, scope, &mut cache)
+    scan_agent_skills_with_managed(app_paths, &managed, agent, scope, &mut cache)
 }
 
 /// 带跨 Agent 真实路径哈希缓存的扫描函数（大幅加速多 Agent 共用软链场景）
 pub fn scan_agent_skills_with_cache(
     app_paths: &AppPaths,
+    agent: &AgentProfile,
+    scope: &Scope,
+    hash_cache: &mut HashMap<PathBuf, (String, usize, u64)>,
+) -> Vec<SkillEntry> {
+    let managed = crate::managed::load_managed_state(app_paths).unwrap_or_default();
+    scan_agent_skills_with_managed(app_paths, &managed, agent, scope, hash_cache)
+}
+
+/// 带预加载托管状态与哈希缓存的单 Agent Skills 扫描
+pub fn scan_agent_skills_with_managed(
+    app_paths: &AppPaths,
+    managed: &crate::managed::ManagedHubState,
     agent: &AgentProfile,
     scope: &Scope,
     hash_cache: &mut HashMap<PathBuf, (String, usize, u64)>,
@@ -351,7 +374,7 @@ pub fn scan_agent_skills_with_cache(
             if !path.is_dir() {
                 continue;
             }
-            let origin = detect_origin(&path);
+            let origin = detect_origin(app_paths, &path);
             if let Some(skill) = build_skill_entry(
                 &path,
                 dir.clone(),
@@ -361,11 +384,23 @@ pub fn scan_agent_skills_with_cache(
                 origin,
                 hash_cache,
             ) {
-                seen_keys.insert(skill.canonical_key());
-                results.push(skill);
+                if seen_keys.insert(skill.canonical_key()) {
+                    results.push(skill);
+                }
             }
         }
     }
+
+    // 1b. 托管模式（Global）下补充已禁用（已删软链）或待修复链接的受管 Skill 条目
+    crate::managed::append_managed_disabled_skills(
+        app_paths,
+        managed,
+        agent,
+        scope,
+        &mut results,
+        &mut seen_keys,
+        hash_cache,
+    );
 
     // 2. 扫描外部隔离仓中的已禁用 Skills
     let disabled_root = app_paths.disabled_skills_dir(scope, &agent.id);
@@ -385,7 +420,7 @@ pub fn scan_agent_skills_with_cache(
                     .or_else(|| agent.primary_skills_dir.clone())
                     .unwrap_or_else(|| disabled_root.clone());
 
-                let origin = detect_origin(&path);
+                let origin = detect_origin(app_paths, &path);
                 if let Some(skill) = build_skill_entry(
                     &path,
                     active_parent,
@@ -499,6 +534,32 @@ mod tests {
         let (name2, desc2) = parse_skill_markdown(md_no_fm, "my-dir");
         assert_eq!(name2, "My Custom Skill");
         assert_eq!(desc2, "Helpful description paragraph.");
+
+        // 关闭分隔符后无尾随换行符时，不应把 `---` 误当作正文描述
+        let md_eof_fm = "---\nname: Minimal Skill\n---";
+        let (name3, desc3) = parse_skill_markdown(md_eof_fm, "minimal");
+        assert_eq!(name3, "Minimal Skill");
+        assert_eq!(desc3, "");
+    }
+
+    #[test]
+    fn scans_multi_dir_agent_without_duplicate_skill_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let env = EnvPaths::for_test(temp.path());
+        let app_paths = AppPaths::with_root(temp.path().join(".skills-manager"));
+
+        let dir_a = env.home.join(".cursor").join("skills").join("dup-skill");
+        let dir_b = env.home.join(".cursor").join("skills-cursor").join("dup-skill");
+        fs::create_dir_all(&dir_a).unwrap();
+        fs::create_dir_all(&dir_b).unwrap();
+        fs::write(dir_a.join("SKILL.md"), "---\nname: Dup A\n---\nPrimary").unwrap();
+        fs::write(dir_b.join("SKILL.md"), "---\nname: Dup B\n---\nSecondary").unwrap();
+
+        let agents = discover_agents(&env, &Scope::Global, &[]);
+        let cursor = agents.iter().find(|a| a.id == "cursor").unwrap();
+        let skills = scan_agent_skills(&app_paths, cursor, &Scope::Global);
+        assert_eq!(skills.len(), 1, "expected deduplicated skill entries across skills_dirs");
+        assert_eq!(skills[0].display_name, "Dup A");
     }
 
     #[test]

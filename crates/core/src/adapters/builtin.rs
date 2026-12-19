@@ -1,4 +1,5 @@
 use crate::model::{AgentProfile, CustomAgentSpec, McpFormat, McpToggleCapability, Scope};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// 平台环境变量路径抽象（便于跨平台解析与隔离单元测试）
@@ -166,7 +167,7 @@ fn dedup_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 pub fn builtin_agents(env: &EnvPaths, scope: &Scope) -> Vec<AgentProfile> {
     match scope {
         Scope::Global => builtin_global_agents(env),
-        Scope::Project(root) => builtin_project_agents(root),
+        Scope::Project(root) => builtin_project_agents(env, root),
     }
 }
 
@@ -412,7 +413,7 @@ fn builtin_global_agents(env: &EnvPaths) -> Vec<AgentProfile> {
                     || h.join(".opencode").join("bin").join("opencode").is_file()
                     || h.join(".opencode").join("bin").join("opencode.exe").is_file()
             } else {
-                any_exists(&[opencode_base.clone()])
+                any_exists(std::slice::from_ref(&opencode_base))
             },
             primary_skills_dir: Some(opencode_base.join("skills")),
             skills_dirs: vec![opencode_base.join("skills")],
@@ -508,14 +509,25 @@ fn builtin_global_agents(env: &EnvPaths) -> Vec<AgentProfile> {
     ]
 }
 
-fn builtin_project_agents(root: &Path) -> Vec<AgentProfile> {
+fn builtin_project_agents(env: &EnvPaths, root: &Path) -> Vec<AgentProfile> {
+    // 项目作用域仍应识别本机已安装的 Agent（以便在新项目中直接安装/复制 Skill 与 MCP），
+    // 同时若项目中已存在某 Agent 的项目目录/配置文件也一并纳入，但 Skills 与 MCP 路径严格限定在当前项目内。
+    let host_installed: HashSet<String> = builtin_global_agents(env)
+        .into_iter()
+        .filter(|a| a.detected)
+        .map(|a| a.id)
+        .collect();
+    let is_detected = |id: &str, project_markers: &[PathBuf]| {
+        host_installed.contains(id) || any_exists(project_markers)
+    };
+
     vec![
         AgentProfile {
             id: "claude-code".into(),
             name: "Claude Code".into(),
             short_tag: "CC".into(),
             builtin: true,
-            detected: any_exists(&[root.join(".claude"), root.join(".mcp.json")]),
+            detected: is_detected("claude-code", &[root.join(".claude"), root.join(".mcp.json")]),
             primary_skills_dir: Some(root.join(".claude").join("skills")),
             skills_dirs: vec![root.join(".claude").join("skills")],
             plugin_dirs: vec![],
@@ -529,7 +541,7 @@ fn builtin_project_agents(root: &Path) -> Vec<AgentProfile> {
             name: "OpenAI Codex".into(),
             short_tag: "CX".into(),
             builtin: true,
-            detected: any_exists(&[root.join(".codex")]),
+            detected: is_detected("codex", &[root.join(".codex")]),
             primary_skills_dir: Some(root.join(".codex").join("skills")),
             skills_dirs: vec![root.join(".codex").join("skills")],
             plugin_dirs: vec![],
@@ -543,7 +555,10 @@ fn builtin_project_agents(root: &Path) -> Vec<AgentProfile> {
             name: "Antigravity".into(),
             short_tag: "AG".into(),
             builtin: true,
-            detected: any_exists(&[root.join(".agent"), root.join(".antigravity")]),
+            detected: is_detected(
+                "antigravity",
+                &[root.join(".agent"), root.join(".antigravity")],
+            ),
             primary_skills_dir: Some(root.join(".agent").join("skills")),
             skills_dirs: dedup_paths(vec![
                 root.join(".agent").join("skills"),
@@ -560,7 +575,7 @@ fn builtin_project_agents(root: &Path) -> Vec<AgentProfile> {
             name: "Gemini CLI".into(),
             short_tag: "GM".into(),
             builtin: true,
-            detected: any_exists(&[root.join(".gemini")]),
+            detected: is_detected("gemini-cli", &[root.join(".gemini")]),
             primary_skills_dir: Some(root.join(".gemini").join("skills")),
             skills_dirs: vec![root.join(".gemini").join("skills")],
             plugin_dirs: vec![],
@@ -574,7 +589,7 @@ fn builtin_project_agents(root: &Path) -> Vec<AgentProfile> {
             name: "Cursor".into(),
             short_tag: "CR".into(),
             builtin: true,
-            detected: any_exists(&[root.join(".cursor")]),
+            detected: is_detected("cursor", &[root.join(".cursor")]),
             primary_skills_dir: Some(root.join(".cursor").join("skills")),
             skills_dirs: vec![root.join(".cursor").join("skills")],
             plugin_dirs: vec![],
@@ -588,7 +603,7 @@ fn builtin_project_agents(root: &Path) -> Vec<AgentProfile> {
             name: "Shared (.agents)".into(),
             short_tag: "SH".into(),
             builtin: true,
-            detected: any_exists(&[root.join(".agents")]),
+            detected: is_detected("shared-agents", &[root.join(".agents")]),
             primary_skills_dir: Some(root.join(".agents").join("skills")),
             skills_dirs: vec![root.join(".agents").join("skills")],
             plugin_dirs: vec![],
@@ -602,7 +617,10 @@ fn builtin_project_agents(root: &Path) -> Vec<AgentProfile> {
             name: "GitHub Copilot".into(),
             short_tag: "CP".into(),
             builtin: true,
-            detected: any_exists(&[root.join(".github").join("skills"), root.join(".copilot")]),
+            detected: is_detected(
+                "copilot",
+                &[root.join(".github").join("skills"), root.join(".copilot")],
+            ),
             primary_skills_dir: Some(root.join(".github").join("skills")),
             skills_dirs: vec![root.join(".github").join("skills")],
             plugin_dirs: vec![],
@@ -616,7 +634,7 @@ fn builtin_project_agents(root: &Path) -> Vec<AgentProfile> {
             name: "VS Code".into(),
             short_tag: "VS".into(),
             builtin: true,
-            detected: any_exists(&[root.join(".vscode").join("mcp.json")]),
+            detected: is_detected("vscode", &[root.join(".vscode").join("mcp.json")]),
             primary_skills_dir: None,
             skills_dirs: vec![],
             plugin_dirs: vec![],
@@ -630,7 +648,10 @@ fn builtin_project_agents(root: &Path) -> Vec<AgentProfile> {
             name: "OpenCode".into(),
             short_tag: "OC".into(),
             builtin: true,
-            detected: any_exists(&[root.join(".opencode"), root.join("opencode.json")]),
+            detected: is_detected(
+                "opencode",
+                &[root.join(".opencode"), root.join("opencode.json")],
+            ),
             primary_skills_dir: Some(root.join(".opencode").join("skills")),
             skills_dirs: vec![root.join(".opencode").join("skills")],
             plugin_dirs: vec![],
@@ -644,7 +665,7 @@ fn builtin_project_agents(root: &Path) -> Vec<AgentProfile> {
             name: "Windsurf".into(),
             short_tag: "WS".into(),
             builtin: true,
-            detected: any_exists(&[root.join(".windsurf")]),
+            detected: is_detected("windsurf", &[root.join(".windsurf")]),
             primary_skills_dir: Some(root.join(".windsurf").join("skills")),
             skills_dirs: vec![root.join(".windsurf").join("skills")],
             plugin_dirs: vec![],
@@ -658,7 +679,7 @@ fn builtin_project_agents(root: &Path) -> Vec<AgentProfile> {
             name: "Kiro".into(),
             short_tag: "KR".into(),
             builtin: true,
-            detected: any_exists(&[root.join(".kiro")]),
+            detected: is_detected("kiro", &[root.join(".kiro")]),
             primary_skills_dir: Some(root.join(".kiro").join("skills")),
             skills_dirs: vec![root.join(".kiro").join("skills")],
             plugin_dirs: vec![],
@@ -672,7 +693,7 @@ fn builtin_project_agents(root: &Path) -> Vec<AgentProfile> {
             name: "Trae".into(),
             short_tag: "TR".into(),
             builtin: true,
-            detected: any_exists(&[root.join(".trae")]),
+            detected: is_detected("trae", &[root.join(".trae")]),
             primary_skills_dir: Some(root.join(".trae").join("skills")),
             skills_dirs: vec![root.join(".trae").join("skills")],
             plugin_dirs: vec![],
@@ -686,7 +707,7 @@ fn builtin_project_agents(root: &Path) -> Vec<AgentProfile> {
             name: "Cline / Roo".into(),
             short_tag: "CL".into(),
             builtin: true,
-            detected: any_exists(&[root.join(".clinerules"), root.join(".roo")]),
+            detected: is_detected("cline-roo", &[root.join(".clinerules"), root.join(".roo")]),
             primary_skills_dir: Some(root.join(".roo").join("skills")),
             skills_dirs: dedup_paths(vec![
                 root.join(".roo").join("skills"),
@@ -735,8 +756,7 @@ pub fn resolve_custom_agent(spec: &CustomAgentSpec, scope: &Scope) -> AgentProfi
                 .as_ref()
                 .filter(|s| !s.trim().is_empty())
                 .map(|rel| root.join(rel));
-            let detected = primary_skills.as_ref().is_some_and(|p| p.exists())
-                || mcp_path.as_ref().is_some_and(|p| p.exists());
+            let detected = primary_skills.is_some() || mcp_path.is_some();
             AgentProfile {
                 id: spec.id.clone(),
                 name: spec.name.clone(),

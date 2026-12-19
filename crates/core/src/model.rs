@@ -134,6 +134,23 @@ impl AgentProfile {
     }
 }
 
+/// 托管模式下目录链接的底层类型
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkKind {
+    Symlink,
+    Junction,
+}
+
+impl LinkKind {
+    pub fn label(&self) -> &'static str {
+        match self {
+            LinkKind::Symlink => "Symlink",
+            LinkKind::Junction => "Junction",
+        }
+    }
+}
+
 /// Skill 来源属性
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -142,13 +159,27 @@ pub enum SkillOrigin {
     Native,
     /// 插件内嵌只读 Skill（允许查看和一键复制导出为独立 Skill）
     PluginReadOnly { plugin_name: String },
-    /// 现有符号链接 Skill（保护目标文件不被误删）
+    /// 现有外部符号链接 Skill（保护目标文件不被误删）
     Symlink { target: PathBuf },
+    /// 中心仓托管 Skill（实体位于 `<data_dir>/skills/`，Agent 目录通过软链/Junction 挂载）
+    Managed {
+        target: PathBuf,
+        #[serde(default)]
+        link_kind: Option<LinkKind>,
+    },
 }
 
 impl SkillOrigin {
     pub fn is_read_only(&self) -> bool {
         matches!(self, SkillOrigin::PluginReadOnly { .. })
+    }
+
+    pub fn is_managed(&self) -> bool {
+        matches!(self, SkillOrigin::Managed { .. })
+    }
+
+    pub fn is_link_like(&self) -> bool {
+        matches!(self, SkillOrigin::Symlink { .. } | SkillOrigin::Managed { .. })
     }
 }
 
@@ -252,6 +283,9 @@ pub struct McpServerEntry {
     pub enabled: bool,
     /// 是否通过托管暂存区实现禁用
     pub disabled_via_stash: bool,
+    /// 是否由中心托管仓统一管理（位于 `<data_dir>/mcp/`）
+    #[serde(default)]
+    pub managed: bool,
     /// 保留的原始扩展字段，写回时避免丢失 Agent 特有配置
     #[serde(default)]
     pub extra_fields: BTreeMap<String, serde_json::Value>,
@@ -317,7 +351,7 @@ pub enum Language {
     EnUs,
 }
 
-/// 主题偏好
+/// 主题偏好（支持跟随系统、静墨深色、素纸浅色及多种精选配色方案）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemePreference {
@@ -325,6 +359,35 @@ pub enum ThemePreference {
     System,
     Dark,
     Light,
+    MidnightBlue,
+    Forest,
+    Amber,
+    Violet,
+    WarmPaper,
+    MintLight,
+}
+
+/// 应用自身更新通道
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AppUpdateChannel {
+    #[default]
+    Stable,
+    Prerelease,
+}
+
+/// 应用自身 GitHub Release 更新检查结果
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppUpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub has_update: bool,
+    pub release_url: Option<String>,
+    pub release_name: Option<String>,
+    pub release_notes: Option<String>,
+    pub published_at: Option<DateTime<Utc>>,
+    pub checked_at: DateTime<Utc>,
+    pub error: Option<String>,
 }
 
 /// 关闭主窗口时的行为
@@ -406,8 +469,11 @@ pub struct AppSettings {
     /// 侧边栏是否收缩为仅图标模式
     #[serde(default)]
     pub sidebar_collapsed: bool,
-    /// 修改配置或覆盖/更新 Skill 前是否自动保存滚动快照
-    #[serde(default = "default_true")]
+    /// 自定义展开态侧边栏宽度（像素），None 表示跟随窗口自适应默认宽度
+    #[serde(default)]
+    pub sidebar_width: Option<u16>,
+    /// 保留历史字段以兼容旧配置反序列化（滚动快照功能已移除）
+    #[serde(default)]
     pub auto_backup: bool,
     /// 是否开机自启动
     #[serde(default)]
@@ -415,6 +481,15 @@ pub struct AppSettings {
     /// 关闭主窗口时彻底退出还是最小化到托盘
     #[serde(default)]
     pub close_behavior: CloseBehavior,
+    /// 启动时自动检查应用自身新版本
+    #[serde(default = "default_true")]
+    pub app_auto_check_updates: bool,
+    /// 应用自身更新通道（Stable / Prerelease）
+    #[serde(default)]
+    pub app_update_channel: AppUpdateChannel,
+    /// 上次检查应用更新的时间
+    #[serde(default)]
+    pub app_last_update_check: Option<DateTime<Utc>>,
 }
 
 fn default_max_backups() -> usize {
@@ -430,13 +505,9 @@ fn default_update_cooldown_hours() -> u64 {
 }
 
 impl AppSettings {
-    /// 返回用于自动滚动备份的上限；当用户关闭 `auto_backup` 时返回 0（跳过自动快照）
+    /// 滚动自动快照已移除，恒返回 0（仅保留显式手动备份与恢复）
     pub fn effective_auto_backup_limit(&self) -> usize {
-        if self.auto_backup {
-            self.max_backups.max(1)
-        } else {
-            0
-        }
+        0
     }
 }
 
@@ -457,9 +528,13 @@ impl Default for AppSettings {
             custom_skill_sources: Vec::new(),
             custom_mcp_sources: Vec::new(),
             sidebar_collapsed: false,
-            auto_backup: true,
+            sidebar_width: None,
+            auto_backup: false,
             auto_start: false,
             close_behavior: CloseBehavior::Exit,
+            app_auto_check_updates: true,
+            app_update_channel: AppUpdateChannel::Stable,
+            app_last_update_check: None,
         }
     }
 }
@@ -587,6 +662,9 @@ pub struct StoreMcpItem {
     pub install_options: Vec<StoreMcpInstallOption>,
     #[serde(default)]
     pub official_registry_name: Option<String>,
+    /// 月度下载量或热度安装数（用于按下载量降序排序）
+    #[serde(default)]
+    pub downloads: Option<u64>,
 }
 
 /// Skill 来源追踪记录（持久化于 ~/.skills-manager/sources.json）
@@ -669,7 +747,7 @@ pub struct SourcesRegistry {
 pub enum SkillUpdateKind {
     UpdateAvailable,
     UpToDate,
-    SuggestedStoreMatch { item: StoreSkillItem },
+    SuggestedStoreMatch { item: Box<StoreSkillItem> },
     LocalGitAhead,
     Untracked,
     CheckFailed(String),
@@ -750,6 +828,19 @@ pub struct WorkspaceUpdateReport {
     pub warnings: Vec<String>,
 }
 
+/// 托管中心运行概览统计（随工作区扫描实时计算，仅针对 Global 作用域）
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ManagedOverview {
+    pub enabled: bool,
+    pub hub_skill_count: usize,
+    pub hub_mcp_count: usize,
+    pub symlink_count: usize,
+    pub junction_count: usize,
+    pub unmanaged_skill_count: usize,
+    pub unmanaged_mcp_count: usize,
+    pub broken_link_count: usize,
+}
+
 /// 完整工作区快照（一次扫描的聚合视图）
 #[derive(Debug, Clone, Default)]
 pub struct WorkspaceSnapshot {
@@ -757,5 +848,11 @@ pub struct WorkspaceSnapshot {
     pub agents: Vec<AgentProfile>,
     pub skills: Vec<SkillEntry>,
     pub mcp_servers: Vec<McpServerEntry>,
+    /// 托管模式开启且为 Global 作用域时，托管仓中当前未绑定到任何 Agent 的 Skill
+    pub hub_only_skills: Vec<SkillEntry>,
+    /// 托管模式开启且为 Global 作用域时，托管仓中当前未绑定到任何 Agent 的 MCP
+    pub hub_only_mcps: Vec<McpServerEntry>,
+    /// 托管模式概览遥测
+    pub managed: ManagedOverview,
     pub warnings: Vec<String>,
 }

@@ -11,6 +11,7 @@ pub use ops::{
     toggle_skill, validate_skill_dir_name, ConflictResolution, CopyOutcome,
 };
 pub use scanner::{
-    compute_skill_dir_stats, compute_skill_scan_hash, disabled_meta_path, parse_skill_markdown,
-    scan_agent_skills, scan_agent_skills_with_cache, DisabledSkillMeta,
+    compute_skill_dir_stats, compute_skill_scan_entry_stats, compute_skill_scan_hash,
+    disabled_meta_path, parse_skill_markdown, scan_agent_skills, scan_agent_skills_with_cache,
+    scan_agent_skills_with_managed, DisabledSkillMeta,
 };

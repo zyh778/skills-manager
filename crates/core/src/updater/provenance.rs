@@ -62,6 +62,7 @@ pub fn record_skill_source(paths: &AppPaths, record: SkillSourceRecord) -> Resul
 }
 
 /// 跨 Agent 复制 Skill 时自动继承来源记录
+#[allow(clippy::too_many_arguments)]
 pub fn inherit_skill_source(
     paths: &AppPaths,
     from_scope: &Scope,
@@ -105,6 +106,7 @@ pub fn remove_skill_source(
 }
 
 /// 手动为存量 Skill 绑定 Git / GitHub 更新源
+#[allow(clippy::too_many_arguments)]
 pub fn bind_skill_git_source(
     paths: &AppPaths,
     scope: &Scope,
@@ -286,7 +288,7 @@ pub fn find_linked_mcp_peers<'a>(
     mcps: &'a [McpServerEntry],
     primary: &McpServerEntry,
 ) -> Vec<&'a McpServerEntry> {
-    let primary_key = mcp_source_key(scope, &primary.agent_id, &primary.server_name());
+    let primary_key = mcp_source_key(scope, &primary.agent_id, primary.server_name());
     let primary_rec = registry.mcps.get(&primary_key).map(|r| r.source.clone());
     let primary_inferred = primary_rec.or_else(|| infer_mcp_source(primary).map(|(k, _)| k));
     let canonical = primary.canonical_key();
@@ -683,6 +685,7 @@ mod tests {
             },
             enabled: true,
             disabled_via_stash: false,
+            managed: false,
             extra_fields: BTreeMap::new(),
             config_path: PathBuf::from("mcp.json"),
         }

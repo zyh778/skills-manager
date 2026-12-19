@@ -6,14 +6,60 @@ use crate::safety::BackupManager;
 use crate::store::AppPaths;
 use std::collections::HashSet;
 
-/// 扫描单个 Agent 的所有 MCP（合并原生配置 + 本工具托管暂存区中的已禁用项）
+/// 扫描单个 Agent 的所有 MCP（合并原生配置 + 托管仓禁用项 + 历史暂存区禁用项）
 pub fn scan_agent_mcp(
     app_paths: &AppPaths,
     agent: &AgentProfile,
     scope: &Scope,
 ) -> Result<Vec<McpServerEntry>> {
+    let managed = crate::managed::load_managed_state(app_paths).unwrap_or_default();
+    scan_agent_mcp_with_managed(app_paths, &managed, agent, scope)
+}
+
+/// 带预加载托管状态的单 Agent MCP 扫描
+pub fn scan_agent_mcp_with_managed(
+    app_paths: &AppPaths,
+    managed: &crate::managed::ManagedHubState,
+    agent: &AgentProfile,
+    scope: &Scope,
+) -> Result<Vec<McpServerEntry>> {
     let mut results = read_native_mcp_file(agent, scope)?;
+    let managed_active = managed.enabled && matches!(scope, Scope::Global);
+
+    if managed_active {
+        for entry in &mut results {
+            if managed.mcps.contains_key(&entry.canonical_key()) {
+                entry.managed = true;
+            }
+        }
+    }
+
     let mut seen: HashSet<String> = results.iter().map(|m| m.canonical_key()).collect();
+
+    if managed_active {
+        for (key, rec) in &managed.mcps {
+            let Some(binding) = rec.agents.get(&agent.id) else {
+                continue;
+            };
+            if seen.contains(key) {
+                continue;
+            }
+            if let Ok(def) = crate::managed::load_managed_mcp_file(app_paths, &rec.file_name) {
+                seen.insert(key.clone());
+                results.push(McpServerEntry {
+                    name: def.name,
+                    agent_id: agent.id.clone(),
+                    scope: scope.clone(),
+                    transport: def.transport,
+                    enabled: false,
+                    disabled_via_stash: false,
+                    managed: true,
+                    extra_fields: binding.extra_fields.clone(),
+                    config_path: agent.mcp_config_path.clone().unwrap_or_default(),
+                });
+            }
+        }
+    }
 
     if let Ok(stashed) = load_stashed_mcp(app_paths, scope, &agent.id) {
         for (_, mut entry) in stashed {
@@ -31,7 +77,7 @@ pub fn scan_agent_mcp(
         }
     }
 
-    results.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    results.sort_by_key(|a| a.name.to_ascii_lowercase());
     Ok(results)
 }
 
@@ -241,6 +287,7 @@ mod tests {
             },
             enabled: true,
             disabled_via_stash: false,
+            managed: false,
             extra_fields: BTreeMap::new(),
             config_path: claude.mcp_config_path.clone().unwrap(),
         };

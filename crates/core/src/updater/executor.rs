@@ -5,7 +5,7 @@ use crate::model::{
     McpTransport, McpUpdateStatus, Scope, SkillEntry, SkillSourceRecord,
 };
 use crate::registry::http::{build_http_client, resolve_subprocess_proxy};
-use crate::safety::{copy_dir_recursive, safe_delete_path, BackupManager};
+use crate::safety::{replace_dir_atomically, BackupManager};
 use crate::skills::installer::{
     discover_skill_candidates_in_dir, fetch_repo_for_updates, parse_git_spec, ParsedGitSpec,
 };
@@ -194,6 +194,8 @@ pub async fn apply_skill_updates(
 
     let backup_limit = settings.effective_auto_backup_limit();
     let mut sources_dirty = false;
+    let managed_state = crate::managed::load_managed_state(paths).unwrap_or_default();
+    let mut updated_canonical_dirs: HashSet<PathBuf> = HashSet::new();
 
     // 3. 逐仓库分发更新本地磁盘并累积 sources.json 变更
     while let Some(res) = join_set.join_next().await {
@@ -278,63 +280,101 @@ pub async fn apply_skill_updates(
                 .clone()
                 .or_else(|| target.known_latest_commit.clone());
 
-            // 内容 SHA-256 与本地完全一致：无需覆盖磁盘，仅刷新记录中的 commit SHA
-            let current_full_hash = compute_skill_dir_stats(&target.skill.path)
-                .map(|(h, _, _)| h)
-                .unwrap_or_default();
-            if !new_hash.is_empty() && new_hash == current_full_hash {
-                upsert_skill_record_in_memory(
-                    &mut reg,
-                    target,
-                    item.old_rec.as_ref(),
-                    &item.git_url,
-                    item.branch.clone(),
-                    item.subpath.clone(),
-                    resolved_commit.clone(),
-                    &target.skill.content_hash,
-                );
-                sources_dirty = true;
-                outcome.unchanged += 1;
-                outcome.synced_keys.push((
-                    target.agent.id.clone(),
-                    target.skill.canonical_key(),
-                    resolved_commit,
-                ));
-                continue;
-            }
+            // 托管 Skill 直接更新中心仓实体目录，绝不破坏各 Agent 的软链/Junction
+            let managed_target_dir = match &target.skill.origin {
+                crate::model::SkillOrigin::Managed { target: hub_dir, .. } => Some(hub_dir.clone()),
+                _ => None,
+            };
+            let write_dir = managed_target_dir
+                .as_deref()
+                .unwrap_or(target.skill.path.as_path());
 
-            // 写前自动生成滚动快照备份（若用户关闭自动快照则 backup_limit == 0 自动跳过）
-            if let Err(e) = BackupManager::backup_directory(
-                paths,
-                backup_limit,
-                &target.agent.id,
-                format!("更新 Skill '{}' 前自动备份", target.skill.dir_name),
-                &target.skill.path,
-            ) {
-                outcome.errors.push(format!(
-                    "备份 {} / {} 失败: {e}",
-                    target.agent.name, target.skill.dir_name
-                ));
-                continue;
-            }
+            let already_updated_hub = managed_target_dir
+                .as_ref()
+                .is_some_and(|d| updated_canonical_dirs.contains(d));
 
-            if let Err(e) = safe_delete_path(&target.skill.path, true) {
-                outcome.errors.push(format!(
-                    "替换 {} / {} 失败: {e}",
-                    target.agent.name, target.skill.dir_name
-                ));
-                continue;
-            }
-            if let Err(e) = copy_dir_recursive(&src_dir, &target.skill.path) {
-                outcome.errors.push(format!(
-                    "写入新版 {} / {} 失败: {e}",
-                    target.agent.name, target.skill.dir_name
-                ));
-                continue;
+            if !already_updated_hub {
+                // 内容 SHA-256 与本地完全一致：无需覆盖磁盘，仅刷新记录中的 commit SHA
+                let current_full_hash = compute_skill_dir_stats(write_dir)
+                    .map(|(h, _, _)| h)
+                    .unwrap_or_default();
+                if !new_hash.is_empty() && new_hash == current_full_hash {
+                    upsert_skill_record_in_memory(
+                        &mut reg,
+                        target,
+                        item.old_rec.as_ref(),
+                        &item.git_url,
+                        item.branch.clone(),
+                        item.subpath.clone(),
+                        resolved_commit.clone(),
+                        &target.skill.content_hash,
+                    );
+                    if managed_target_dir.is_some() && matches!(target.scope, Scope::Global) {
+                        if let Some(rec) = managed_state.skills.get(&target.skill.canonical_key()) {
+                            for peer_aid in rec.agents.keys() {
+                                if peer_aid == &target.agent.id {
+                                    continue;
+                                }
+                                let mut peer_target = target.clone();
+                                peer_target.agent.id = peer_aid.clone();
+                                upsert_skill_record_in_memory(
+                                    &mut reg,
+                                    &peer_target,
+                                    item.old_rec.as_ref(),
+                                    &item.git_url,
+                                    item.branch.clone(),
+                                    item.subpath.clone(),
+                                    resolved_commit.clone(),
+                                    &target.skill.content_hash,
+                                );
+                                outcome.synced_keys.push((
+                                    peer_aid.clone(),
+                                    target.skill.canonical_key(),
+                                    resolved_commit.clone(),
+                                ));
+                            }
+                        }
+                    }
+                    sources_dirty = true;
+                    outcome.unchanged += 1;
+                    outcome.synced_keys.push((
+                        target.agent.id.clone(),
+                        target.skill.canonical_key(),
+                        resolved_commit,
+                    ));
+                    continue;
+                }
+
+                // 写前自动生成滚动快照备份（若用户关闭自动快照则 backup_limit == 0 自动跳过）
+                if let Err(e) = BackupManager::backup_directory(
+                    paths,
+                    backup_limit,
+                    &target.agent.id,
+                    format!("更新 Skill '{}' 前自动备份", target.skill.dir_name),
+                    write_dir,
+                ) {
+                    outcome.errors.push(format!(
+                        "备份 {} / {} 失败: {e}",
+                        target.agent.name, target.skill.dir_name
+                    ));
+                    continue;
+                }
+
+                // 原子阶段式替换：先完整拷贝到同级临时目录再换入，失败自动回滚旧目录
+                if let Err(e) = replace_dir_atomically(&src_dir, write_dir) {
+                    outcome.errors.push(format!(
+                        "替换 {} / {} 失败: {e}",
+                        target.agent.name, target.skill.dir_name
+                    ));
+                    continue;
+                }
+                if let Some(hub_dir) = &managed_target_dir {
+                    updated_canonical_dirs.insert(hub_dir.clone());
+                }
             }
 
             // O(1) 计算扫描器口径下的最新内容指纹（不再全量扫描该 Agent 下数百个 Skill）
-            let scanned_hash = compute_skill_scan_hash(&target.skill.path);
+            let scanned_hash = compute_skill_scan_hash(write_dir);
             upsert_skill_record_in_memory(
                 &mut reg,
                 target,
@@ -345,6 +385,33 @@ pub async fn apply_skill_updates(
                 resolved_commit.clone(),
                 &scanned_hash,
             );
+            // 若为托管 Skill，同步刷新共享同一实体的所有关联 Agent 来源记录
+            if managed_target_dir.is_some() && matches!(target.scope, Scope::Global) {
+                if let Some(rec) = managed_state.skills.get(&target.skill.canonical_key()) {
+                    for peer_aid in rec.agents.keys() {
+                        if peer_aid == &target.agent.id {
+                            continue;
+                        }
+                        let mut peer_target = target.clone();
+                        peer_target.agent.id = peer_aid.clone();
+                        upsert_skill_record_in_memory(
+                            &mut reg,
+                            &peer_target,
+                            item.old_rec.as_ref(),
+                            &item.git_url,
+                            item.branch.clone(),
+                            item.subpath.clone(),
+                            resolved_commit.clone(),
+                            &scanned_hash,
+                        );
+                        outcome.synced_keys.push((
+                            peer_aid.clone(),
+                            target.skill.canonical_key(),
+                            resolved_commit.clone(),
+                        ));
+                    }
+                }
+            }
             sources_dirty = true;
             outcome.updated += 1;
             outcome.synced_keys.push((
@@ -549,31 +616,67 @@ pub async fn apply_mcp_update(
 
             let mut updated_entry = entry.clone();
             updated_entry.transport = rewritten;
-            // upsert_mcp_server 按 auto_backup 设置自动写入滚动备份，保留 enabled/stash/extra_fields
-            upsert_mcp_server(
-                paths,
-                settings.effective_auto_backup_limit(),
-                agent,
-                scope,
-                updated_entry.clone(),
-            )?;
+            // 托管模式（Global）同步更新中心仓 `<data_dir>/mcp/<file>.json`；否则按原生写回
+            if matches!(scope, Scope::Global) && crate::managed::is_managed_enabled(paths) {
+                crate::managed::upsert_managed_mcp(
+                    paths,
+                    settings.effective_auto_backup_limit(),
+                    std::slice::from_ref(agent),
+                    agent,
+                    updated_entry.clone(),
+                )?;
+            } else {
+                // upsert_mcp_server 按 auto_backup 设置自动写入滚动备份，保留 enabled/stash/extra_fields
+                upsert_mcp_server(
+                    paths,
+                    settings.effective_auto_backup_limit(),
+                    agent,
+                    scope,
+                    updated_entry.clone(),
+                )?;
+            }
 
             let installed_url = match &updated_entry.transport {
                 McpTransport::Http { url, .. } | McpTransport::Sse { url, .. } => Some(url.clone()),
                 _ => None,
             };
+            let now = Utc::now();
             let _ = record_mcp_source(
                 paths,
                 McpSourceRecord {
                     scope_id: scope.stable_id(),
                     agent_id: agent.id.clone(),
                     server_name: entry.name.clone(),
-                    source,
+                    source: source.clone(),
                     installed_version: status.latest_version.clone(),
-                    installed_url,
-                    updated_at: Utc::now(),
+                    installed_url: installed_url.clone(),
+                    updated_at: now,
                 },
             );
+            // 托管模式下同步更新其他已绑定该中心 MCP 的 Agent 来源版本，防止同源项残留旧版提示
+            if matches!(scope, Scope::Global) && crate::managed::is_managed_enabled(paths) {
+                if let Ok(mstate) = crate::managed::load_managed_state(paths) {
+                    if let Some(rec) = mstate.mcps.get(&entry.canonical_key()) {
+                        for peer_aid in rec.agents.keys() {
+                            if peer_aid == &agent.id {
+                                continue;
+                            }
+                            let _ = record_mcp_source(
+                                paths,
+                                McpSourceRecord {
+                                    scope_id: scope.stable_id(),
+                                    agent_id: peer_aid.clone(),
+                                    server_name: entry.name.clone(),
+                                    source: source.clone(),
+                                    installed_version: status.latest_version.clone(),
+                                    installed_url: installed_url.clone(),
+                                    updated_at: now,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
 
             Ok(format!(
                 "MCP '{}' 已安全升级至 {}（已保留全部 env/headers 与自动备份）",

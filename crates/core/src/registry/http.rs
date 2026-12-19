@@ -1,5 +1,5 @@
 use crate::error::{CoreError, Result};
-use crate::model::AppSettings;
+use crate::model::{AppSettings, AppUpdateChannel, AppUpdateCheckResult};
 use crate::store::{atomic_write_bytes, AppPaths};
 use chrono::{DateTime, Duration, Utc};
 use serde::de::DeserializeOwned;
@@ -532,6 +532,178 @@ pub async fn probe_github_connection(settings: &AppSettings) -> GithubQuotaProbe
     }
 }
 
+/// GitHub Release 信息结构（用于应用自身更新检测）
+#[derive(Debug, Deserialize)]
+struct GithubReleaseEntry {
+    tag_name: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    published_at: Option<DateTime<Utc>>,
+}
+
+/// 比较 semver 版本字符串，若 `latest` 严格高于 `current` 返回 `true`
+pub fn is_newer_semver(current: &str, latest: &str) -> bool {
+    fn parse(v: &str) -> Option<(Vec<u64>, Option<String>)> {
+        let trimmed = v.trim().trim_start_matches(['v', 'V']);
+        let (core, pre) = match trimmed.split_once('-') {
+            Some((c, p)) => (c, Some(p.to_ascii_lowercase())),
+            None => (trimmed, None),
+        };
+        let nums: Vec<u64> = core
+            .split('.')
+            .map(|seg| seg.parse::<u64>().ok())
+            .collect::<Option<Vec<_>>>()?;
+        if nums.is_empty() {
+            return None;
+        }
+        Some((nums, pre))
+    }
+
+    let Some((cur_nums, cur_pre)) = parse(current) else {
+        return false;
+    };
+    let Some((lat_nums, lat_pre)) = parse(latest) else {
+        return false;
+    };
+    let len = cur_nums.len().max(lat_nums.len());
+    for i in 0..len {
+        let a = *cur_nums.get(i).unwrap_or(&0);
+        let b = *lat_nums.get(i).unwrap_or(&0);
+        if b != a {
+            return b > a;
+        }
+    }
+    match (cur_pre, lat_pre) {
+        (Some(_), None) => true,  // 正式版高于同号预发布版
+        (None, Some(_)) => false, // 预发布版不高于同号正式版
+        (Some(a), Some(b)) => b > a,
+        (None, None) => false,
+    }
+}
+
+/// 检查 Skills Manager 应用自身 GitHub Release 更新（复用代理与可选 GitHub Token）
+pub async fn check_app_update(
+    settings: &AppSettings,
+    repo_slug: &str,
+    current_version: &str,
+    channel: AppUpdateChannel,
+) -> AppUpdateCheckResult {
+    let checked_at = Utc::now();
+    let base_err = |msg: String| AppUpdateCheckResult {
+        current_version: current_version.to_string(),
+        latest_version: None,
+        has_update: false,
+        release_url: None,
+        release_name: None,
+        release_notes: None,
+        published_at: None,
+        checked_at,
+        error: Some(msg),
+    };
+
+    let client = match build_http_client(settings, 12) {
+        Ok(c) => c,
+        Err(e) => return base_err(e.to_string()),
+    };
+
+    let url = match channel {
+        AppUpdateChannel::Stable => {
+            format!("https://api.github.com/repos/{repo_slug}/releases/latest")
+        }
+        AppUpdateChannel::Prerelease => {
+            format!("https://api.github.com/repos/{repo_slug}/releases?per_page=10")
+        }
+    };
+
+    let mut req = client
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    if let Some(token) = resolve_github_token(settings) {
+        req = req.header("Authorization", format!("Bearer {token}"));
+    }
+
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(e) => return base_err(format!("网络连接失败: {e}")),
+    };
+    let status = resp.status();
+    if status.as_u16() == 404 {
+        // 尚无已发布 Release，视为当前已是最新
+        return AppUpdateCheckResult {
+            current_version: current_version.to_string(),
+            latest_version: Some(current_version.to_string()),
+            has_update: false,
+            release_url: Some(format!("https://github.com/{repo_slug}/releases")),
+            release_name: None,
+            release_notes: None,
+            published_at: None,
+            checked_at,
+            error: None,
+        };
+    }
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        if status.as_u16() == 403 && body.to_ascii_lowercase().contains("rate limit") {
+            return base_err(
+                "GitHub API 速率受限，可在「设置 → 网络与更新」中配置可选 GitHub Token".to_string(),
+            );
+        }
+        return base_err(format!("GitHub API 返回 HTTP {status}"));
+    }
+
+    let release_opt: Option<GithubReleaseEntry> = match channel {
+        AppUpdateChannel::Stable => match resp.json::<GithubReleaseEntry>().await {
+            Ok(rel) if !rel.draft && !rel.prerelease => Some(rel),
+            Ok(_) => None,
+            Err(e) => return base_err(format!("解析发布信息失败: {e}")),
+        },
+        AppUpdateChannel::Prerelease => match resp.json::<Vec<GithubReleaseEntry>>().await {
+            Ok(list) => list.into_iter().find(|r| !r.draft),
+            Err(e) => return base_err(format!("解析发布列表失败: {e}")),
+        },
+    };
+
+    let Some(rel) = release_opt else {
+        return AppUpdateCheckResult {
+            current_version: current_version.to_string(),
+            latest_version: Some(current_version.to_string()),
+            has_update: false,
+            release_url: Some(format!("https://github.com/{repo_slug}/releases")),
+            release_name: None,
+            release_notes: None,
+            published_at: None,
+            checked_at,
+            error: None,
+        };
+    };
+
+    let clean_ver = rel.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
+    let has_update = is_newer_semver(current_version, &clean_ver);
+    AppUpdateCheckResult {
+        current_version: current_version.to_string(),
+        latest_version: Some(clean_ver),
+        has_update,
+        release_url: rel
+            .html_url
+            .or_else(|| Some(format!("https://github.com/{repo_slug}/releases"))),
+        release_name: rel.name.filter(|s| !s.trim().is_empty()),
+        release_notes: rel.body.filter(|s| !s.trim().is_empty()),
+        published_at: rel.published_at,
+        checked_at,
+        error: None,
+    }
+}
+
 /// 跨平台轻量探测本机 PATH 中是否具备指定可执行命令（如 npx / uvx / docker）
 pub fn detect_binary_available(binary: &str) -> bool {
     let trimmed = binary.trim();
@@ -627,5 +799,15 @@ mod tests {
             normalize_proxy_override("localhost;*.internal;<local>"),
             "localhost,internal,localhost,127.0.0.1,::1"
         );
+    }
+
+    #[test]
+    fn compares_semver_versions_correctly() {
+        assert!(is_newer_semver("0.2.0", "0.2.1"));
+        assert!(is_newer_semver("0.2.0", "v0.3.0"));
+        assert!(is_newer_semver("0.2.0-beta.1", "0.2.0"));
+        assert!(!is_newer_semver("0.2.0", "0.2.0"));
+        assert!(!is_newer_semver("0.2.0", "0.2.0-beta.1"));
+        assert!(!is_newer_semver("0.2.1", "0.2.0"));
     }
 }

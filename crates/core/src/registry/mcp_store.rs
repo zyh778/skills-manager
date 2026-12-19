@@ -15,6 +15,7 @@ use std::fs;
 const MCP_REGISTRY_BASE: &str = "https://registry.modelcontextprotocol.io/v0.1";
 const MCP_SEARCH_CACHE_TTL_SECS: i64 = 1800; // 30 分钟
 const MCP_CUSTOM_CACHE_TTL_SECS: i64 = 1800;
+const MCP_DOWNLOADS_CACHE_TTL_SECS: i64 = 21600; // 6 小时
 
 /// MCP 商店聚合查询结果
 #[derive(Debug, Clone, Default)]
@@ -40,6 +41,7 @@ pub fn curated_mcps() -> Vec<StoreMcpItem> {
             source_label: "精选推荐".into(),
             tags: vec!["official".into(), "files".into()],
             official_registry_name: None,
+            downloads: None,
             install_options: vec![StoreMcpInstallOption {
                 id: "npm".into(),
                 label: "npm (npx)".into(),
@@ -77,6 +79,7 @@ pub fn curated_mcps() -> Vec<StoreMcpItem> {
             source_label: "精选推荐".into(),
             tags: vec!["official".into(), "git".into()],
             official_registry_name: None,
+            downloads: None,
             install_options: vec![StoreMcpInstallOption {
                 id: "npm".into(),
                 label: "npm (npx)".into(),
@@ -114,6 +117,7 @@ pub fn curated_mcps() -> Vec<StoreMcpItem> {
             source_label: "精选推荐".into(),
             tags: vec!["docs".into(), "remote".into()],
             official_registry_name: None,
+            downloads: None,
             install_options: vec![
                 StoreMcpInstallOption {
                     id: "remote-http".into(),
@@ -168,6 +172,7 @@ pub fn curated_mcps() -> Vec<StoreMcpItem> {
             source_label: "精选推荐".into(),
             tags: vec!["browser".into(), "testing".into(), "official".into()],
             official_registry_name: None,
+            downloads: None,
             install_options: vec![StoreMcpInstallOption {
                 id: "npm".into(),
                 label: "npm (npx)".into(),
@@ -198,6 +203,7 @@ pub fn curated_mcps() -> Vec<StoreMcpItem> {
             source_label: "精选推荐".into(),
             tags: vec!["official".into(), "memory".into()],
             official_registry_name: None,
+            downloads: None,
             install_options: vec![StoreMcpInstallOption {
                 id: "npm".into(),
                 label: "npm (npx)".into(),
@@ -235,6 +241,7 @@ pub fn curated_mcps() -> Vec<StoreMcpItem> {
             source_label: "精选推荐".into(),
             tags: vec!["official".into(), "reasoning".into()],
             official_registry_name: None,
+            downloads: None,
             install_options: vec![StoreMcpInstallOption {
                 id: "npm".into(),
                 label: "npm (npx)".into(),
@@ -268,6 +275,7 @@ pub fn curated_mcps() -> Vec<StoreMcpItem> {
             source_label: "精选推荐".into(),
             tags: vec!["official".into(), "web".into(), "python".into()],
             official_registry_name: None,
+            downloads: None,
             install_options: vec![StoreMcpInstallOption {
                 id: "pypi".into(),
                 label: "PyPI (uvx)".into(),
@@ -298,6 +306,7 @@ pub fn curated_mcps() -> Vec<StoreMcpItem> {
             source_label: "精选推荐".into(),
             tags: vec!["official".into(), "git".into(), "python".into()],
             official_registry_name: None,
+            downloads: None,
             install_options: vec![StoreMcpInstallOption {
                 id: "pypi".into(),
                 label: "PyPI (uvx)".into(),
@@ -335,6 +344,7 @@ pub fn curated_mcps() -> Vec<StoreMcpItem> {
             source_label: "精选推荐".into(),
             tags: vec!["official".into(), "database".into()],
             official_registry_name: None,
+            downloads: None,
             install_options: vec![StoreMcpInstallOption {
                 id: "npm".into(),
                 label: "npm (npx)".into(),
@@ -372,6 +382,7 @@ pub fn curated_mcps() -> Vec<StoreMcpItem> {
             source_label: "精选推荐".into(),
             tags: vec!["search".into(), "web".into()],
             official_registry_name: None,
+            downloads: None,
             install_options: vec![StoreMcpInstallOption {
                 id: "npm".into(),
                 label: "npm (npx)".into(),
@@ -836,6 +847,7 @@ fn convert_official_server(
         tags,
         install_options: options,
         official_registry_name: mark_official.then_some(srv.name),
+        downloads: None,
     }
 }
 
@@ -1143,6 +1155,7 @@ pub fn parse_custom_mcp_feed_text(
             source_label: source_label.to_string(),
             tags: vec!["custom".into()],
             official_registry_name: None,
+            downloads: None,
             install_options: vec![StoreMcpInstallOption {
                 id: "default".into(),
                 label: runtime.label().to_string(),
@@ -1204,9 +1217,9 @@ pub async fn query_mcp_store(
                 response.from_cache = response.from_cache || cached;
                 for item in items {
                     let key = item.id.to_ascii_lowercase();
-                    if !merged.contains_key(&key) {
-                        order.push(key.clone());
-                        merged.insert(key, item);
+                    if let std::collections::hash_map::Entry::Vacant(e) = merged.entry(key) {
+                        order.push(e.key().clone());
+                        e.insert(item);
                     }
                 }
             }
@@ -1235,9 +1248,10 @@ pub async fn query_mcp_store(
                             || item.description.to_ascii_lowercase().contains(&q_lower)
                         {
                             let key = item.id.to_ascii_lowercase();
-                            if !merged.contains_key(&key) {
-                                order.push(key.clone());
-                                merged.insert(key, item);
+                            if let std::collections::hash_map::Entry::Vacant(e) = merged.entry(key)
+                            {
+                                order.push(e.key().clone());
+                                e.insert(item);
                             }
                         }
                     }
@@ -1251,11 +1265,177 @@ pub async fn query_mcp_store(
         }
     }
 
-    response.items = order
+    let mut items: Vec<StoreMcpItem> = order
         .into_iter()
         .filter_map(|k| merged.remove(&k))
         .collect();
+
+    // 为具备 npm / PyPI 包标识的条目并发拉取（并缓存）近 30 天下载量，便于按下载量降序排序
+    enrich_mcp_downloads(paths, settings, &mut items, force_refresh).await;
+    sort_mcp_store_items(&mut items);
+
+    response.items = items;
     response
+}
+
+/// 按下载量降序排序 MCP 商店条目（下载量相同时精选优先，再按标题字母序）
+pub fn sort_mcp_store_items(items: &mut [StoreMcpItem]) {
+    items.sort_by(|a, b| {
+        let a_curated = a.source_id == "curated";
+        let b_curated = b.source_id == "curated";
+        b.downloads
+            .unwrap_or(0)
+            .cmp(&a.downloads.unwrap_or(0))
+            .then_with(|| b_curated.cmp(&a_curated))
+            .then_with(|| a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase()))
+    });
+}
+
+#[derive(Debug, Deserialize)]
+struct NpmDownloadsResp {
+    downloads: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct PypiStatsResp {
+    data: PypiStatsData,
+}
+
+#[derive(Debug, Deserialize)]
+struct PypiStatsData {
+    last_month: u64,
+}
+
+fn extract_mcp_package_key(item: &StoreMcpItem) -> Option<(McpRuntimeKind, String)> {
+    for opt in &item.install_options {
+        if matches!(opt.runtime, McpRuntimeKind::Npm | McpRuntimeKind::Pypi) {
+            if let Some(pkg) = opt
+                .package_identifier
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some((opt.runtime, pkg.to_string()));
+            }
+        }
+    }
+    None
+}
+
+async fn enrich_mcp_downloads(
+    paths: &AppPaths,
+    settings: &AppSettings,
+    items: &mut [StoreMcpItem],
+    force_refresh: bool,
+) {
+    let mut to_fetch: Vec<(McpRuntimeKind, String, String)> = Vec::new();
+    let mut resolved: HashMap<String, u64> = HashMap::new();
+    let mut queued: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for item in items.iter() {
+        if item.downloads.is_some() {
+            continue;
+        }
+        let Some((rt, pkg)) = extract_mcp_package_key(item) else {
+            continue;
+        };
+        let cache_key = match rt {
+            McpRuntimeKind::Npm => format!("npm:{}", pkg.to_ascii_lowercase()),
+            McpRuntimeKind::Pypi => format!("pypi:{}", pkg.to_ascii_lowercase()),
+            _ => continue,
+        };
+        if resolved.contains_key(&cache_key) || queued.contains(&cache_key) {
+            continue;
+        }
+        if !force_refresh {
+            if let Some(cnt) =
+                read_cache::<u64>(paths, "mcp_downloads", &cache_key, MCP_DOWNLOADS_CACHE_TTL_SECS)
+            {
+                resolved.insert(cache_key, cnt);
+                continue;
+            }
+        }
+        if to_fetch.len() < 48 {
+            queued.insert(cache_key.clone());
+            to_fetch.push((rt, pkg, cache_key));
+        }
+    }
+
+    if !to_fetch.is_empty() {
+        if let Ok(client) = build_http_client(settings, 4) {
+            let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(10));
+            let mut handles = Vec::with_capacity(to_fetch.len());
+            for (rt, pkg, cache_key) in to_fetch {
+                let cli = client.clone();
+                let permit_sem = sem.clone();
+                let paths_cl = paths.clone();
+                handles.push(tokio::spawn(async move {
+                    let Ok(_permit) = permit_sem.acquire_owned().await else {
+                        return None;
+                    };
+                    let fetched = match rt {
+                        McpRuntimeKind::Npm => {
+                            let url = format!(
+                                "https://api.npmjs.org/downloads/point/last-month/{}",
+                                url_encode_component(&pkg)
+                            );
+                            match cli.get(&url).send().await {
+                                Ok(r) if r.status().is_success() => r
+                                    .json::<NpmDownloadsResp>()
+                                    .await
+                                    .ok()
+                                    .map(|v| v.downloads),
+                                _ => None,
+                            }
+                        }
+                        McpRuntimeKind::Pypi => {
+                            let url = format!(
+                                "https://pypistats.org/api/packages/{}/recent",
+                                url_encode_component(&pkg)
+                            );
+                            match cli.get(&url).send().await {
+                                Ok(r) if r.status().is_success() => r
+                                    .json::<PypiStatsResp>()
+                                    .await
+                                    .ok()
+                                    .map(|v| v.data.last_month),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some(cnt) = fetched {
+                        write_cache(&paths_cl, "mcp_downloads", &cache_key, &cnt);
+                        Some((cache_key, cnt))
+                    } else {
+                        read_cache_stale::<u64>(&paths_cl, "mcp_downloads", &cache_key)
+                            .map(|cnt| (cache_key, cnt))
+                    }
+                }));
+            }
+            for h in handles {
+                if let Ok(Some((k, cnt))) = h.await {
+                    resolved.insert(k, cnt);
+                }
+            }
+        }
+    }
+
+    for item in items.iter_mut() {
+        if item.downloads.is_some() {
+            continue;
+        }
+        if let Some((rt, pkg)) = extract_mcp_package_key(item) {
+            let cache_key = match rt {
+                McpRuntimeKind::Npm => format!("npm:{}", pkg.to_ascii_lowercase()),
+                McpRuntimeKind::Pypi => format!("pypi:{}", pkg.to_ascii_lowercase()),
+                _ => continue,
+            };
+            if let Some(cnt) = resolved.get(&cache_key).copied() {
+                item.downloads = Some(cnt);
+            }
+        }
+    }
 }
 
 /// 将商店 MCP 安装选项与用户在向导表单中填写的 env/headers/args 合并为最终 McpTransport
@@ -1436,5 +1616,43 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].suggested_name, "my-local");
         assert_eq!(items[0].install_options[0].runtime, McpRuntimeKind::Pypi);
+    }
+
+    #[test]
+    fn sorts_mcp_store_strictly_by_downloads_descending() {
+        let mk = |title: &str, source_id: &str, downloads: Option<u64>| StoreMcpItem {
+            id: format!("org/{title}"),
+            suggested_name: title.into(),
+            title: title.into(),
+            description: String::new(),
+            version: "1.0.0".into(),
+            repository_url: None,
+            website_url: None,
+            source_id: source_id.into(),
+            source_label: source_id.into(),
+            tags: vec![],
+            install_options: vec![],
+            official_registry_name: None,
+            downloads,
+        };
+        let mut items = vec![
+            mk("low-curated", "curated", Some(10_000)),
+            mk("popular-official", "official", Some(900_000)),
+            mk("no-stats-official", "official", None),
+            mk("no-stats-curated", "curated", None),
+            mk("mega-curated", "curated", Some(5_000_000)),
+        ];
+        sort_mcp_store_items(&mut items);
+        let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec![
+                "mega-curated",
+                "popular-official",
+                "low-curated",
+                "no-stats-curated",
+                "no-stats-official"
+            ]
+        );
     }
 }

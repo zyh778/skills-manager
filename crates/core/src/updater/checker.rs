@@ -395,7 +395,7 @@ pub async fn check_workspace_updates(
         Skill(SkillCacheKey, RemoteGitCheckResult),
         Official(
             String,
-            std::result::Result<Option<crate::model::StoreMcpItem>, String>,
+            Box<std::result::Result<Option<crate::model::StoreMcpItem>, String>>,
         ),
         Npm(String, std::result::Result<String, String>),
         Pypi(String, std::result::Result<String, String>),
@@ -444,7 +444,7 @@ pub async fn check_workspace_updates(
             let res = fetch_official_mcp_latest(&client, &reg_name)
                 .await
                 .map_err(|e| e.to_string());
-            RemoteTaskOutput::Official(reg_name, res)
+            RemoteTaskOutput::Official(reg_name, Box::new(res))
         });
     }
 
@@ -483,7 +483,7 @@ pub async fn check_workspace_updates(
                 skill_remote_cache.insert(k, v);
             }
             RemoteTaskOutput::Official(k, v) => {
-                official_cache.insert(k, v);
+                official_cache.insert(k, *v);
             }
             RemoteTaskOutput::Npm(k, v) => {
                 npm_cache.insert(k, v);
@@ -610,7 +610,9 @@ pub async fn check_workspace_updates(
                         scope_id: scope_id.clone(),
                         agent_id: skill.agent_id.clone(),
                         dir_name: skill.dir_name.clone(),
-                        kind: SkillUpdateKind::SuggestedStoreMatch { item },
+                        kind: SkillUpdateKind::SuggestedStoreMatch {
+                            item: Box::new(item),
+                        },
                         locally_modified: false,
                         current_commit: None,
                         latest_commit: None,

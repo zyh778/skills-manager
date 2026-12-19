@@ -25,9 +25,18 @@ pub struct SkillStoreResponse {
     pub from_cache: bool,
 }
 
+type CuratedSkillRow<'a> = (
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+    &'a [&'a str],
+);
+
 /// 内置官方与社区高质量精选 Skills 目录（免搜索即展示，且支持离线兜底）
 pub fn curated_skills() -> Vec<StoreSkillItem> {
-    let entries: &[(&str, &str, &str, &str, Option<&str>, &[&str])] = &[
+    let entries: &[CuratedSkillRow<'_>] = &[
         (
             "pdf",
             "PDF Toolkit",
@@ -224,7 +233,7 @@ async fn fetch_skills_sh_single(
         )));
     }
     let parsed: SkillsShSearchResp = resp.json().await?;
-    Ok(parsed
+    let mut items: Vec<StoreSkillItem> = parsed
         .skills
         .into_iter()
         .map(|entry| {
@@ -248,7 +257,14 @@ async fn fetch_skills_sh_single(
                 homepage_url,
             }
         })
-        .collect())
+        .collect();
+    items.sort_by(|a, b| {
+        b.installs
+            .unwrap_or(0)
+            .cmp(&a.installs.unwrap_or(0))
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
+    Ok(items)
 }
 
 async fn fetch_skills_sh(
@@ -574,7 +590,7 @@ async fn fetch_custom_github_repo_skills(
                 });
             }
             if !out.is_empty() {
-                out.sort_by(|a, b| a.dir_name.to_ascii_lowercase().cmp(&b.dir_name.to_ascii_lowercase()));
+                out.sort_by_key(|a| a.dir_name.to_ascii_lowercase());
                 return Ok(out);
             }
         }
@@ -732,7 +748,7 @@ pub async fn query_skills_store(
                         item.dir_name.to_ascii_lowercase()
                     );
                     if let Some(existing) = merged.get_mut(&key) {
-                        if existing.installs.is_none() {
+                        if item.installs.unwrap_or(0) > existing.installs.unwrap_or(0) {
                             existing.installs = item.installs;
                         }
                         if existing.homepage_url.is_none() {
@@ -773,9 +789,9 @@ pub async fn query_skills_store(
                             item.repo.to_ascii_lowercase(),
                             item.dir_name.to_ascii_lowercase()
                         );
-                        if !merged.contains_key(&key) {
-                            order.push(key.clone());
-                            merged.insert(key, item);
+                        if let std::collections::hash_map::Entry::Vacant(e) = merged.entry(key) {
+                            order.push(e.key().clone());
+                            e.insert(item);
                         }
                     }
                 }
@@ -793,29 +809,56 @@ pub async fn query_skills_store(
         .filter_map(|k| merged.remove(&k))
         .collect();
 
-    // 若输入了搜索关键词，把匹配度/安装热度高的排在前面；无关键词时精选置前、其余按安装量降序
-    items.sort_by(|a, b| {
-        let a_curated = a.source_id == "curated";
-        let b_curated = b.source_id == "curated";
-        if q_lower.is_empty() {
-            b_curated
-                .cmp(&a_curated)
-                .then_with(|| b.installs.unwrap_or(0).cmp(&a.installs.unwrap_or(0)))
-                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
-        } else {
-            let a_exact = a.dir_name.to_ascii_lowercase() == q_lower
-                || a.name.to_ascii_lowercase() == q_lower;
-            let b_exact = b.dir_name.to_ascii_lowercase() == q_lower
-                || b.name.to_ascii_lowercase() == q_lower;
-            b_exact
-                .cmp(&a_exact)
-                .then_with(|| b.installs.unwrap_or(0).cmp(&a.installs.unwrap_or(0)))
-                .then_with(|| b_curated.cmp(&a_curated))
+    // 若部分精选/自定义条目缺少下载量，尝试从本地已缓存的 skills.sh 热门榜回填下载数，保证全来源排序一致
+    if items.iter().any(|it| it.installs.is_none()) {
+        if let Some(cached_popular) =
+            read_cache_stale::<Vec<StoreSkillItem>>(paths, "skills_sh", "v2:browse_popular:80")
+        {
+            let installs_map: HashMap<String, u64> = cached_popular
+                .into_iter()
+                .filter_map(|it| {
+                    let cnt = it.installs?;
+                    let key = format!(
+                        "{}::{}",
+                        it.repo.to_ascii_lowercase(),
+                        it.dir_name.to_ascii_lowercase()
+                    );
+                    Some((key, cnt))
+                })
+                .collect();
+            for item in &mut items {
+                if item.installs.is_none() {
+                    let key = format!(
+                        "{}::{}",
+                        item.repo.to_ascii_lowercase(),
+                        item.dir_name.to_ascii_lowercase()
+                    );
+                    if let Some(cnt) = installs_map.get(&key).copied() {
+                        item.installs = Some(cnt);
+                    }
+                }
+            }
         }
-    });
+    }
+
+    // 统一严格按下载量（installs）降序排列，下载量相同时精选优先、再按名称字母序
+    sort_skill_store_items(&mut items);
 
     response.items = items;
     response
+}
+
+/// 按下载量（installs）降序排序 Skills 商店条目
+pub fn sort_skill_store_items(items: &mut [StoreSkillItem]) {
+    items.sort_by(|a, b| {
+        let a_curated = a.source_id == "curated";
+        let b_curated = b.source_id == "curated";
+        b.installs
+            .unwrap_or(0)
+            .cmp(&a.installs.unwrap_or(0))
+            .then_with(|| b_curated.cmp(&a_curated))
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
 }
 
 /// 推导 Skill 目录名候选别名（如 `vercel-labs/agent-skills` 下的 `vercel-react-best-practices`
@@ -1245,6 +1288,38 @@ mod tests {
             Some("skills/react-best-practices".to_string())
         );
         assert_eq!(strip_skill_md_suffix("SKILL.md"), None);
+    }
+
+    #[test]
+    fn sorts_skills_store_strictly_by_installs_descending() {
+        let mk = |name: &str, source_id: &str, installs: Option<u64>| StoreSkillItem {
+            id: format!("org/{name}"),
+            dir_name: name.into(),
+            name: name.into(),
+            description: String::new(),
+            repo: "org/repo".into(),
+            branch: None,
+            subpath: None,
+            git_url: "https://github.com/org/repo.git".into(),
+            skill_md_url: None,
+            installs,
+            source_id: source_id.into(),
+            source_label: source_id.into(),
+            tags: vec![],
+            homepage_url: None,
+        };
+        let mut items = vec![
+            mk("low-curated", "curated", Some(500)),
+            mk("high-community", "skills.sh", Some(250_000)),
+            mk("zero-unknown", "skills.sh", None),
+            mk("top-curated", "curated", Some(1_200_000)),
+        ];
+        sort_skill_store_items(&mut items);
+        let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["top-curated", "high-community", "low-curated", "zero-unknown"]
+        );
     }
 
     #[test]

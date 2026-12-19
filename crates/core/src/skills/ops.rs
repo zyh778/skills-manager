@@ -72,6 +72,14 @@ pub fn toggle_skill(app_paths: &AppPaths, skill: &SkillEntry, target_enabled: bo
         return Ok(skill.path.clone());
     }
 
+    // 托管模式（Global）下的受管 Skill：启停变为增删软链/Junction
+    if matches!(skill.scope, Scope::Global)
+        && skill.origin.is_managed()
+        && crate::managed::is_managed_enabled(app_paths)
+    {
+        return crate::managed::toggle_managed_skill(app_paths, skill, target_enabled);
+    }
+
     app_paths.ensure_dirs()?;
 
     if !target_enabled {
@@ -123,6 +131,12 @@ pub fn delete_skill(skill: &SkillEntry, permanent: bool) -> Result<()> {
     if skill.origin.is_read_only() {
         return Err(CoreError::ReadOnly(format!(
             "插件内嵌 Skill '{}' 为只读，无法直接删除",
+            skill.display_name
+        )));
+    }
+    if skill.origin.is_managed() && !crate::safety::is_symlink(&skill.path) {
+        return Err(CoreError::InvalidInput(format!(
+            "托管 Skill '{}' 的路径指向中心仓实体，请通过托管解绑或清仓接口删除",
             skill.display_name
         )));
     }
@@ -187,6 +201,16 @@ pub fn copy_skill_dir_to_agent(
             "源目录缺少 SKILL.md: {}",
             source_dir.display()
         )));
+    }
+    if matches!(target_scope, Scope::Global) && crate::managed::is_managed_enabled(app_paths) {
+        return crate::managed::install_skill_dir_managed(
+            app_paths,
+            max_backups,
+            source_dir,
+            &clean_name,
+            target_agent,
+            resolution,
+        );
     }
     let primary_dir = target_agent.primary_skills_dir.as_ref().ok_or_else(|| {
         CoreError::InvalidInput(format!("目标 Agent '{}' 不支持 Skills 目录", target_agent.name))

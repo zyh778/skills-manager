@@ -222,7 +222,7 @@ fn dedupe_candidates(
     };
 
     let mut ordered = found;
-    ordered.sort_by(|(a, _), (b, _)| rank(a).cmp(&rank(b)));
+    ordered.sort_by_key(|(a, _)| rank(a));
 
     let mut outer_dirs: Vec<PathBuf> = Vec::new();
     let mut best_by_name: HashMap<String, SkillCandidate> = HashMap::new();
@@ -356,6 +356,7 @@ fn extract_github_zip_bytes(
 }
 
 /// 极速内存流式拉取 GitHub 归档 ZIP 并选择性解压目标子路径（复连 HTTP/2，免 git 进程启动开销）
+#[allow(clippy::too_many_arguments)]
 async fn try_fast_github_zip(
     client: &reqwest::Client,
     owner: &str,
