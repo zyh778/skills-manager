@@ -20,6 +20,7 @@ skills-manager/
 │   │   └── src/
 │   │       ├── model.rs       # Agent / Scope / Skill / McpServer / Backup / Store / Update 核心模型
 │   │       ├── adapters/      # 内置 Agent 适配器与用户自定义 Agent 规则引擎
+│   │       ├── managed.rs     # 中心仓托管模式（Global 去重入库、软链/Junction 挂载、MCP 异构投影与实体化回退）
 │   │       ├── skills/        # Skills 扫描、哈希、外部隔离仓开关、跨 Agent 复制、本地/Git 安装
 │   │       ├── mcp/           # MCP 异构读写（JSON/TOML 无损）、格式转换、原生/暂存开关、协议探活
 │   │       ├── registry/      # Skills 商店（skills.sh + 精选 + 自定义源）与 MCP 商店（官方 Registry + 精选 + 自定义源）
@@ -67,6 +68,7 @@ skills-manager/
 - **插件内嵌 Skills**：只读扫描 `plugins/` 内嵌的 `SKILL.md`，支持预览与一键复制导出为独立可管理 Skill。
 - **符号链接处理**：识别现有 symlink，展示来源徽章；删除时仅删链接不伤目标；复制时按真实内容拷贝。
 - **快速开关**：采用**外部隔离仓**（`~/.skills-manager/vault/disabled-skills/<scope_id>/<agent_id>/<skill_name>`），禁用=原子移入隔离仓（跨盘回退 copy+remove），启用=移回原目录。
+- **可选中心仓托管模式（Global 作用域）**：开启前自动生成手动 ZIP 备份并弹出同名差异冲突预览（支持选择规范主版本或按 Agent 后缀分叉共存）；去重放入 `<data_dir>/skills/` 后在各 Agent 目录建立目录链接（优先原生 symlink，Windows 无管理员权限自动回退 NTFS Directory Junction），启停变为增删软链接，删除区分「仅解绑当前 Agent」与「从中心仓彻底删除」；切换数据目录自动重指向全部链接；关闭托管时自动实体化复制还原。
 - **跨 Agent 一键复制**：复制前计算目录 SHA-256 哈希；一致跳过；冲突弹窗提供「覆盖（自动备份旧版）/ 重命名共存 / 跳过」；跨 Agent 同名差异在列表与矩阵中可视化标示。
 - **安装来源**：本地目录 / `.zip` / `.skill` 导入、Git / GitHub URL 智能扫描安装（优先复用系统 `git`，无 `git` 时回退 GitHub Archive ZIP 下载；支持单仓库多 Skill 勾选与子路径）、新建空白 `SKILL.md` 模板。
 
@@ -78,6 +80,7 @@ skills-manager/
   - JSON 采用合并更新，仅改动目标 MCP 键，完整保留其他设置项；
   - 跨 Agent 复制自动在 `mcpServers` JSON、Codex TOML、VS Code `servers`、OpenCode `mcp` 之间转译。
 - **快速开关**：原生支持开关字段的 Agent（Codex `enabled`、Kiro `disabled`、OpenCode `enabled`）改原生字段；其余 Agent 摘出完整原始配置存入 `~/.skills-manager/vault/disabled-mcp/`，启用时原样写回。
+- **中心仓托管模式（Global 作用域）**：由于各 Agent 的 MCP 配置格式异构且与非 MCP 设置混存于单一配置文件，托管模式将去重后的规范定义存放于 `<data_dir>/mcp/<name>.json` 并记录绑定关系至 `<data_dir>/managed.json`；启用即自动转译写入目标 Agent 原生配置，禁用即从原生配置移除并保留中心实体，编辑或升级一处自动同步所有已启用 Agent。
 - **密钥脱敏**：识别常见敏感键名（`KEY`/`TOKEN`/`SECRET`/`PASSWORD`/`AUTH`/`COOKIE`/`BEARER` 等）默认脱敏展示，支持显隐切换。
 - **协议探活**：对 stdio 拉起子进程（超时 10s，退出强杀清理）或对 HTTP/SSE 发请求，执行 MCP JSON-RPC `initialize` → `notifications/initialized` → `tools/list`，返回延迟、服务信息、暴露 Tools 列表或明确识别 OAuth/401 状态。
 
@@ -87,7 +90,7 @@ skills-manager/
 - **原子写入 + 可开关滚动快照 + 手动备份与恢复**：默认每次改写配置或覆盖 Skill 前写入数据目录 `backups/`（可在设置中随时开关自动快照并自定义保留 10/20/50 份），同时支持一键手动全量备份、导出 ZIP 备份包与从备份包一键恢复。
 - **自定义数据目录与桌面体验**：支持通过引导配置自定义数据目录（自动无损迁移或加载目标目录）、开机自启动以及关闭窗口时退出或最小化到系统托盘。
 - **文件监听**：`notify` + 600ms 防抖自动刷新界面状态。
-- **界面布局**：可收缩左侧栏（支持展开态与纯图标折叠态，含 Scope + 矩阵总览 + Skills/MCP 商店 + 已装 Agent 列表 + 底部同排「自定义 Agent」与「设置」）+ 自适应主区（单 Agent 列表 / 跨 Agent 动态列宽矩阵 / Skills 商店 / MCP 商店 / 极简四分组设置中心 + 顶部非阻塞后台任务条）+ 右侧自适应可折叠详情抽屉。
+- **界面布局**：可收缩左侧栏（支持展开态与纯图标折叠态，含 Scope + 矩阵总览 + Skills/MCP 商店 + 已装 Agent 列表 + 底部同排「自定义 Agent」与「设置」）+ 自适应主区（单 Agent 列表 / 跨 Agent 动态列宽矩阵与跨全端统一管理控制条：支持多选批量全端启停、批量探活、批量跨全端统一删除与单行快捷探活/编辑/启停/删除 / Skills 商店 / MCP 商店 / 设置中心 + 顶部非阻塞后台任务条）+ 右侧自适应可折叠详情抽屉。
 
 ## 7. Skills 商店与 MCP 商店规范
 
