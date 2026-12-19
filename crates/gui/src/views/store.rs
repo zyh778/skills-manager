@@ -49,13 +49,15 @@ fn center_modal<'a>(
     tokens: UiTokens,
     content: Element<'a, Message>,
 ) -> Element<'a, Message> {
-    let max_w = (app.window_width - app.sidebar_width() - 56.0).clamp(540.0, 820.0);
+    let max_w = (app.window_width - 64.0).clamp(540.0, 820.0);
     container(
         container(content)
             .padding(24)
+            .width(Length::Fill)
             .max_width(max_w)
             .style(modal_card_style(tokens)),
     )
+    .padding(24)
     .width(Length::Fill)
     .height(Length::Fill)
     .center_x(Length::Fill)
@@ -981,6 +983,18 @@ pub fn view_mcp_store<'a>(
                 .padding([2, 7])
                 .style(pill_badge_style(tokens.bg_recessed, tokens.border_strong)),
             );
+            if let Some(dl) = item.downloads {
+                badge_row = badge_row.push(
+                    container(
+                        mono_text(format!("{}{}", format_installs(dl), s.store_downloads_monthly))
+                            .size(10)
+                            .color(tokens.accent)
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .padding([2, 7])
+                    .style(pill_badge_style(tokens.accent_soft, tokens.accent)),
+                );
+            }
             for opt in item.install_options.iter().take(2) {
                 badge_row = badge_row.push(
                     container(
@@ -1180,12 +1194,21 @@ pub fn view_mcp_store_drawer<'a>(
             .on_press(Message::CloseDetail),
     );
 
+    let mut meta_sub = format!("{}  ·  v{}", item.id, item.version.trim_start_matches('v'));
+    if let Some(dl) = item.downloads {
+        meta_sub.push_str(&format!(
+            "  ·  {}{}",
+            format_installs(dl),
+            s.store_downloads_monthly
+        ));
+    }
+
     let mut meta_col = column![
         ui_text(&item.title)
             .size(16)
             .font(FONT_UI_BOLD)
             .color(tokens.text_primary),
-        mono_text(format!("{}  ·  v{}", item.id, item.version.trim_start_matches('v')))
+        mono_text(meta_sub)
             .size(11)
             .color(tokens.text_muted),
     ]
@@ -1490,7 +1513,7 @@ pub fn view_store_skill_install_modal<'a>(
         divider(tokens),
     ]
     .spacing(11)
-    .max_width(720);
+    .width(Length::Fill);
 
     if modal.fetching {
         card = card.push(
@@ -1665,7 +1688,7 @@ pub fn view_store_mcp_install_modal<'a>(
         divider(tokens),
     ]
     .spacing(10)
-    .max_width(740);
+    .width(Length::Fill);
 
     let mut form_body = column![
         section_eyebrow(s.mcp_field_name, tokens),
@@ -2061,9 +2084,9 @@ pub fn view_store_skill_update_modal<'a>(
             .style(list_well_style(tokens)),
         container(
             ui_text(if any_selected_modified {
-                "检测到所选副本存在本地修改：更新前将自动创建滚动快照备份，但会覆盖当前本地改动（可随时在「设置 → 数据与快照」回滚）。"
+                "检测到所选副本存在本地修改：继续更新将覆盖当前本地改动，建议先在「设置 → 数据与备份」手动备份。"
             } else {
-                "将从商店源拉取最新版本并校验内容指纹；若远端有变动，写前会自动生成滚动快照备份。"
+                "将从商店源拉取最新版本并校验内容指纹；若远端有变动，将同步更新所选副本。"
             })
             .size(11)
             .color(if any_selected_modified {
@@ -2164,7 +2187,7 @@ pub fn view_store_uninstall_modal<'a>(
                 && modal.selected_indices.iter().all(|&i| {
                     entries
                         .get(i)
-                        .is_some_and(|(_, _, sk)| matches!(sk.origin, SkillOrigin::Symlink { .. }))
+                        .is_some_and(|(_, _, sk)| sk.origin.is_link_like())
                 });
             (format!("Skill: {item_name} ({dir_name})"), true, all_sym)
         }
@@ -2197,7 +2220,18 @@ pub fn view_store_uninstall_modal<'a>(
                 .spacing(8)
                 .align_y(Alignment::Center);
 
-                if matches!(sk.origin, SkillOrigin::Symlink { .. }) {
+                if sk.origin.is_managed() {
+                    r = r.push(
+                        container(
+                            text(s.badge_managed)
+                                .size(10)
+                                .color(tokens.accent)
+                                .wrapping(text::Wrapping::None),
+                        )
+                        .padding([2, 7])
+                        .style(pill_badge_style(tokens.accent_soft, tokens.accent)),
+                    );
+                } else if matches!(sk.origin, SkillOrigin::Symlink { .. }) {
                     r = r.push(
                         container(
                             text(s.badge_symlink)
@@ -2262,7 +2296,7 @@ pub fn view_store_uninstall_modal<'a>(
     let hint_text = if is_skill {
         "移入系统回收站可随时还原；软链接条目仅移除链接本身，不会删除原始目标目录。"
     } else {
-        "卸载 MCP 前会自动写入滚动快照备份，可随时在「设置 → 数据与快照」一键回滚恢复原配置。"
+        "卸载后将从所选 Agent 的 MCP 配置文件中移除该服务；如需保留原配置可先在「设置 → 数据与备份」创建手动备份。"
     };
 
     let mut actions = row![

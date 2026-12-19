@@ -173,12 +173,204 @@ impl UiTokens {
         }
     }
 
+    /// Midnight Indigo — 午夜深蓝工作台
+    pub fn midnight_blue() -> Self {
+        Self {
+            is_dark: true,
+            bg_canvas: Color::from_rgb8(14, 20, 32),
+            bg_sidebar: Color::from_rgb8(18, 26, 41),
+            bg_surface: Color::from_rgb8(24, 34, 52),
+            bg_elevated: Color::from_rgb8(33, 47, 71),
+            bg_recessed: Color::from_rgb8(11, 16, 26),
+            bg_hover: Color::from_rgb8(36, 51, 77),
+            border: Color::from_rgb8(43, 60, 88),
+            border_subtle: Color::from_rgb8(32, 46, 69),
+            border_strong: Color::from_rgb8(64, 88, 126),
+            text_primary: Color::from_rgb8(234, 241, 252),
+            text_secondary: Color::from_rgb8(166, 183, 208),
+            text_muted: Color::from_rgb8(125, 145, 174),
+            primary_bg: Color::from_rgb8(132, 184, 255),
+            primary_hover: Color::from_rgb8(158, 200, 255),
+            primary_fg: Color::from_rgb8(12, 20, 34),
+            accent: Color::from_rgb8(124, 182, 255),
+            accent_soft: Color::from_rgba8(124, 182, 255, 0.13),
+            success: Color::from_rgb8(96, 198, 162),
+            success_soft: Color::from_rgba8(96, 198, 162, 0.12),
+            warning: Color::from_rgb8(232, 186, 108),
+            warning_soft: Color::from_rgba8(232, 186, 108, 0.12),
+            danger: Color::from_rgb8(235, 121, 124),
+            danger_soft: Color::from_rgba8(235, 121, 124, 0.12),
+            shadow_color: Color::from_rgba8(0, 0, 0, 0.28),
+        }
+    }
+
+    /// Pine Forest — 苍松暗绿工作台
+    pub fn forest() -> Self {
+        Self {
+            is_dark: true,
+            bg_canvas: Color::from_rgb8(16, 22, 19),
+            bg_sidebar: Color::from_rgb8(20, 28, 24),
+            bg_surface: Color::from_rgb8(26, 36, 31),
+            bg_elevated: Color::from_rgb8(35, 49, 42),
+            bg_recessed: Color::from_rgb8(12, 17, 15),
+            bg_hover: Color::from_rgb8(39, 54, 46),
+            border: Color::from_rgb8(44, 60, 52),
+            border_subtle: Color::from_rgb8(33, 45, 39),
+            border_strong: Color::from_rgb8(66, 89, 77),
+            text_primary: Color::from_rgb8(232, 242, 236),
+            text_secondary: Color::from_rgb8(164, 184, 173),
+            text_muted: Color::from_rgb8(126, 148, 136),
+            primary_bg: Color::from_rgb8(122, 204, 162),
+            primary_hover: Color::from_rgb8(146, 218, 180),
+            primary_fg: Color::from_rgb8(14, 24, 19),
+            accent: Color::from_rgb8(116, 198, 157),
+            accent_soft: Color::from_rgba8(116, 198, 157, 0.13),
+            success: Color::from_rgb8(116, 204, 154),
+            success_soft: Color::from_rgba8(116, 204, 154, 0.12),
+            warning: Color::from_rgb8(224, 184, 110),
+            warning_soft: Color::from_rgba8(224, 184, 110, 0.12),
+            danger: Color::from_rgb8(228, 122, 118),
+            danger_soft: Color::from_rgba8(228, 122, 118, 0.12),
+            shadow_color: Color::from_rgba8(0, 0, 0, 0.26),
+        }
+    }
+
+    /// Amber Espresso — 琥珀暖夜工作台
+    pub fn amber() -> Self {
+        Self {
+            is_dark: true,
+            bg_canvas: Color::from_rgb8(23, 19, 16),
+            bg_sidebar: Color::from_rgb8(29, 24, 20),
+            bg_surface: Color::from_rgb8(36, 30, 25),
+            bg_elevated: Color::from_rgb8(48, 40, 33),
+            bg_recessed: Color::from_rgb8(18, 15, 13),
+            bg_hover: Color::from_rgb8(53, 44, 37),
+            border: Color::from_rgb8(61, 51, 43),
+            border_subtle: Color::from_rgb8(47, 39, 33),
+            border_strong: Color::from_rgb8(88, 74, 62),
+            text_primary: Color::from_rgb8(244, 236, 226),
+            text_secondary: Color::from_rgb8(189, 174, 158),
+            text_muted: Color::from_rgb8(148, 134, 119),
+            primary_bg: Color::from_rgb8(235, 180, 110),
+            primary_hover: Color::from_rgb8(244, 196, 134),
+            primary_fg: Color::from_rgb8(28, 21, 15),
+            accent: Color::from_rgb8(228, 170, 98),
+            accent_soft: Color::from_rgba8(228, 170, 98, 0.13),
+            success: Color::from_rgb8(130, 190, 138),
+            success_soft: Color::from_rgba8(130, 190, 138, 0.12),
+            warning: Color::from_rgb8(235, 184, 102),
+            warning_soft: Color::from_rgba8(235, 184, 102, 0.12),
+            danger: Color::from_rgb8(228, 120, 112),
+            danger_soft: Color::from_rgba8(228, 120, 112, 0.12),
+            shadow_color: Color::from_rgba8(0, 0, 0, 0.28),
+        }
+    }
+
+    /// Violet Dusk — 紫罗兰夜工作台
+    pub fn violet() -> Self {
+        Self {
+            is_dark: true,
+            bg_canvas: Color::from_rgb8(20, 18, 30),
+            bg_sidebar: Color::from_rgb8(25, 23, 38),
+            bg_surface: Color::from_rgb8(32, 30, 48),
+            bg_elevated: Color::from_rgb8(44, 41, 66),
+            bg_recessed: Color::from_rgb8(15, 14, 24),
+            bg_hover: Color::from_rgb8(49, 46, 74),
+            border: Color::from_rgb8(54, 50, 78),
+            border_subtle: Color::from_rgb8(40, 38, 60),
+            border_strong: Color::from_rgb8(80, 75, 114),
+            text_primary: Color::from_rgb8(239, 237, 250),
+            text_secondary: Color::from_rgb8(177, 173, 204),
+            text_muted: Color::from_rgb8(138, 134, 168),
+            primary_bg: Color::from_rgb8(178, 162, 255),
+            primary_hover: Color::from_rgb8(196, 184, 255),
+            primary_fg: Color::from_rgb8(22, 18, 36),
+            accent: Color::from_rgb8(168, 152, 252),
+            accent_soft: Color::from_rgba8(168, 152, 252, 0.14),
+            success: Color::from_rgb8(110, 198, 166),
+            success_soft: Color::from_rgba8(110, 198, 166, 0.12),
+            warning: Color::from_rgb8(234, 188, 118),
+            warning_soft: Color::from_rgba8(234, 188, 118, 0.12),
+            danger: Color::from_rgb8(238, 124, 144),
+            danger_soft: Color::from_rgba8(238, 124, 144, 0.12),
+            shadow_color: Color::from_rgba8(0, 0, 0, 0.28),
+        }
+    }
+
+    /// Warm Paper — 羊皮暖白工作台
+    pub fn warm_paper() -> Self {
+        Self {
+            is_dark: false,
+            bg_canvas: Color::from_rgb8(246, 241, 232),
+            bg_sidebar: Color::from_rgb8(238, 232, 220),
+            bg_surface: Color::from_rgb8(255, 252, 246),
+            bg_elevated: Color::from_rgb8(242, 236, 225),
+            bg_recessed: Color::from_rgb8(233, 226, 213),
+            bg_hover: Color::from_rgb8(232, 224, 210),
+            border: Color::from_rgb8(221, 212, 197),
+            border_subtle: Color::from_rgb8(231, 223, 210),
+            border_strong: Color::from_rgb8(192, 181, 162),
+            text_primary: Color::from_rgb8(42, 35, 28),
+            text_secondary: Color::from_rgb8(98, 86, 73),
+            text_muted: Color::from_rgb8(132, 119, 104),
+            primary_bg: Color::from_rgb8(48, 39, 31),
+            primary_hover: Color::from_rgb8(71, 59, 48),
+            primary_fg: Color::from_rgb8(252, 249, 243),
+            accent: Color::from_rgb8(164, 104, 48),
+            accent_soft: Color::from_rgba8(164, 104, 48, 0.10),
+            success: Color::from_rgb8(52, 128, 88),
+            success_soft: Color::from_rgba8(52, 128, 88, 0.10),
+            warning: Color::from_rgb8(166, 112, 34),
+            warning_soft: Color::from_rgba8(166, 112, 34, 0.10),
+            danger: Color::from_rgb8(186, 68, 62),
+            danger_soft: Color::from_rgba8(186, 68, 62, 0.10),
+            shadow_color: Color::from_rgba8(35, 25, 15, 0.06),
+        }
+    }
+
+    /// Mint Breeze — 清岚薄荷亮色工作台
+    pub fn mint_light() -> Self {
+        Self {
+            is_dark: false,
+            bg_canvas: Color::from_rgb8(238, 245, 242),
+            bg_sidebar: Color::from_rgb8(228, 238, 234),
+            bg_surface: Color::from_rgb8(253, 255, 254),
+            bg_elevated: Color::from_rgb8(231, 241, 237),
+            bg_recessed: Color::from_rgb8(222, 234, 229),
+            bg_hover: Color::from_rgb8(218, 231, 226),
+            border: Color::from_rgb8(204, 220, 214),
+            border_subtle: Color::from_rgb8(218, 231, 226),
+            border_strong: Color::from_rgb8(170, 194, 185),
+            text_primary: Color::from_rgb8(20, 36, 31),
+            text_secondary: Color::from_rgb8(66, 92, 84),
+            text_muted: Color::from_rgb8(100, 124, 116),
+            primary_bg: Color::from_rgb8(24, 62, 52),
+            primary_hover: Color::from_rgb8(34, 84, 71),
+            primary_fg: Color::from_rgb8(246, 252, 250),
+            accent: Color::from_rgb8(28, 126, 108),
+            accent_soft: Color::from_rgba8(28, 126, 108, 0.10),
+            success: Color::from_rgb8(36, 128, 88),
+            success_soft: Color::from_rgba8(36, 128, 88, 0.10),
+            warning: Color::from_rgb8(164, 112, 36),
+            warning_soft: Color::from_rgba8(164, 112, 36, 0.10),
+            danger: Color::from_rgb8(186, 68, 66),
+            danger_soft: Color::from_rgba8(186, 68, 66, 0.10),
+            shadow_color: Color::from_rgba8(15, 35, 30, 0.05),
+        }
+    }
+
     pub fn resolve(pref: ThemePreference) -> Self {
         match pref {
             ThemePreference::Dark => Self::dark(),
             ThemePreference::Light => Self::light(),
+            ThemePreference::MidnightBlue => Self::midnight_blue(),
+            ThemePreference::Forest => Self::forest(),
+            ThemePreference::Amber => Self::amber(),
+            ThemePreference::Violet => Self::violet(),
+            ThemePreference::WarmPaper => Self::warm_paper(),
+            ThemePreference::MintLight => Self::mint_light(),
             ThemePreference::System => {
-                if matches!(Theme::default(), Theme::Light) {
+                if detect_system_prefers_light() {
                     Self::light()
                 } else {
                     Self::dark()
@@ -204,6 +396,90 @@ impl UiTokens {
             },
         )
     }
+}
+
+/// 检测操作系统当前偏好是否为浅色模式（结果通过 OnceLock 缓存，避免渲染帧重复查询）
+fn detect_system_prefers_light() -> bool {
+    static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(query_os_prefers_light)
+}
+
+#[cfg(windows)]
+fn query_os_prefers_light() -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let output = std::process::Command::new("reg")
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "/v",
+            "AppsUseLightTheme",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    match output {
+        Ok(out) if out.status.success() => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            parse_windows_light_theme_output(&stdout).unwrap_or(false)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn query_os_prefers_light() -> bool {
+    let output = std::process::Command::new("defaults")
+        .args(["read", "-g", "AppleInterfaceStyle"])
+        .output();
+    match output {
+        Ok(out) if out.status.success() => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            !stdout.to_ascii_lowercase().contains("dark")
+        }
+        // macOS 在浅色模式下不存在 AppleInterfaceStyle 键，命令返回非零
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn query_os_prefers_light() -> bool {
+    let output = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+        .output();
+    if let Ok(out) = output {
+        if out.status.success() {
+            let stdout = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+            if stdout.contains("prefer-dark") {
+                return false;
+            }
+            if stdout.contains("prefer-light") || stdout.contains("default") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(any(windows, test))]
+fn parse_windows_light_theme_output(stdout: &str) -> Option<bool> {
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.to_ascii_lowercase().contains("appsuselighttheme") {
+            let last = trimmed.split_whitespace().last()?;
+            if let Some(hex_str) = last
+                .strip_prefix("0x")
+                .or_else(|| last.strip_prefix("0X"))
+            {
+                if let Ok(val) = u32::from_str_radix(hex_str, 16) {
+                    return Some(val != 0);
+                }
+            } else if let Ok(val) = last.parse::<u32>() {
+                return Some(val != 0);
+            }
+        }
+    }
+    None
 }
 
 /// 极细分割线
@@ -260,6 +536,176 @@ pub fn checkbox_indicator<'a, M: 'a>(
         ..Default::default()
     })
     .into()
+}
+
+/// 现代胶囊式拨动开关（支持 0.0..=1.0 平滑位移与色彩过渡）
+pub fn animated_pill_switch<'a, M: 'a>(tokens: UiTokens, progress: f32) -> Element<'a, M> {
+    let p = progress.clamp(0.0, 1.0);
+    let thumb_color = crate::anim::lerp_color(tokens.text_secondary, tokens.primary_fg, p);
+    let track_bg = crate::anim::lerp_color(tokens.bg_recessed, tokens.accent, p);
+    let track_border = crate::anim::lerp_color(tokens.border_strong, tokens.accent, p);
+
+    let thumb = container(Space::with_width(Length::Fixed(14.0)))
+        .width(Length::Fixed(14.0))
+        .height(Length::Fixed(14.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(thumb_color)),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 999.0.into(),
+            },
+            ..Default::default()
+        });
+
+    let left_offset = 16.0 * p;
+    let inner = iced::widget::row![
+        Space::with_width(Length::Fixed(left_offset)),
+        thumb,
+        Space::with_width(Length::Fill),
+    ]
+    .align_y(iced::Alignment::Center);
+
+    container(inner)
+        .width(Length::Fixed(38.0))
+        .height(Length::Fixed(22.0))
+        .padding([3, 4])
+        .center_y(Length::Fixed(22.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(track_bg)),
+            border: Border {
+                color: track_border,
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// 现代胶囊式拨动开关（静态布尔快捷入口）
+#[allow(dead_code)]
+pub fn pill_switch<'a, M: 'a>(tokens: UiTokens, checked: bool) -> Element<'a, M> {
+    animated_pill_switch(tokens, if checked { 1.0 } else { 0.0 })
+}
+
+/// 克制的 2px 不定长扫光活动条（用于后台同步/更新/首次扫描加载提示）
+pub fn activity_bar<'a, M: 'a>(tokens: UiTokens, phase: f32, color: Color) -> Element<'a, M> {
+    let p = phase.rem_euclid(1.0);
+    // 扫光段平滑从左滑出到右，中段微幅伸展
+    let span = 0.24 + 0.12 * (p * std::f32::consts::PI).sin();
+    let start = (-span + p * (1.0 + span)).clamp(0.0, 1.0);
+    let end = (start + span).clamp(start, 1.0);
+
+    let left = (start * 1000.0).round() as u16;
+    let active = ((end - start) * 1000.0).round().max(1.0) as u16;
+    let right = 1000u16.saturating_sub(left.saturating_add(active));
+
+    let mut bar = iced::widget::row![].width(Length::Fill).height(Length::Fixed(2.0));
+    if left > 0 {
+        bar = bar.push(Space::with_width(Length::FillPortion(left)));
+    }
+    bar = bar.push(
+        container(Space::with_width(Length::Fill))
+            .width(Length::FillPortion(active))
+            .height(Length::Fixed(2.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(color)),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 999.0.into(),
+                },
+                ..Default::default()
+            }),
+    );
+    if right > 0 {
+        bar = bar.push(Space::with_width(Length::FillPortion(right)));
+    }
+
+    container(bar)
+        .width(Length::Fill)
+        .height(Length::Fixed(2.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(tokens.border_subtle)),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 999.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// 2px 倒计时细线（用于成功状态条自动收起时的视觉反馈）
+pub fn countdown_hairline<'a, M: 'a>(
+    tokens: UiTokens,
+    remaining_fraction: f32,
+    color: Color,
+) -> Element<'a, M> {
+    let frac = remaining_fraction.clamp(0.0, 1.0);
+    let filled = (frac * 1000.0).round() as u16;
+    let empty = 1000u16.saturating_sub(filled);
+
+    let mut bar = iced::widget::row![].width(Length::Fill).height(Length::Fixed(2.0));
+    if filled > 0 {
+        let soft = Color {
+            a: (color.a * 0.65).clamp(0.15, 1.0),
+            ..color
+        };
+        bar = bar.push(
+            container(Space::with_width(Length::Fill))
+                .width(Length::FillPortion(filled))
+                .height(Length::Fixed(2.0))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(soft)),
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: 999.0.into(),
+                    },
+                    ..Default::default()
+                }),
+        );
+    }
+    if empty > 0 {
+        bar = bar.push(Space::with_width(Length::FillPortion(empty)));
+    }
+
+    container(bar)
+        .width(Length::Fill)
+        .height(Length::Fixed(2.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color {
+                a: 0.25,
+                ..tokens.border_subtle
+            })),
+            ..Default::default()
+        })
+        .into()
+}
+
+/// 轻柔呼吸状态圆点（用于后台更新/探测等运行中状态）
+pub fn pulsing_dot<'a, M: 'a>(color: Color, phase: f32) -> Element<'a, M> {
+    let wave = 0.5 - 0.5 * (phase.rem_euclid(1.0) * std::f32::consts::TAU).cos();
+    let dot_color = Color {
+        a: (0.38 + 0.62 * wave).clamp(0.2, 1.0),
+        ..color
+    };
+    container(Space::with_width(Length::Fixed(7.0)))
+        .width(Length::Fixed(7.0))
+        .height(Length::Fixed(7.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(dot_color)),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 999.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
 }
 
 /// 简洁数字统计芯片（等宽数字 + 克制标签）
@@ -493,9 +939,7 @@ pub fn selectable_row_style(
             background: Some(Background::Color(bg)),
             text_color: tokens.text_primary,
             border: Border {
-                color: if checked {
-                    tokens.border_strong
-                } else if hovered {
+                color: if checked || hovered {
                     tokens.border_strong
                 } else {
                     tokens.border_subtle
@@ -833,5 +1277,19 @@ pub fn thin_scrollable_style(
             radius: 999.0.into(),
         };
         style
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::parse_windows_light_theme_output;
+
+    #[test]
+    fn parses_windows_apps_use_light_theme_registry_output() {
+        let light = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\r\n    AppsUseLightTheme    REG_DWORD    0x1\r\n";
+        let dark = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\r\n    AppsUseLightTheme    REG_DWORD    0x0\r\n";
+        assert_eq!(parse_windows_light_theme_output(light), Some(true));
+        assert_eq!(parse_windows_light_theme_output(dark), Some(false));
+        assert_eq!(parse_windows_light_theme_output("ERROR: not found"), None);
     }
 }

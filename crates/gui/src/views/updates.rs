@@ -20,13 +20,15 @@ fn center_modal<'a>(
     tokens: UiTokens,
     content: Element<'a, Message>,
 ) -> Element<'a, Message> {
-    let max_w = (app.window_width - app.sidebar_width() - 56.0).clamp(520.0, 820.0);
+    let max_w = (app.window_width - 64.0).clamp(520.0, 820.0);
     container(
         container(content)
             .padding(24)
+            .width(Length::Fill)
             .max_width(max_w)
             .style(modal_card_style(tokens)),
     )
+    .padding(24)
     .width(Length::Fill)
     .height(Length::Fill)
     .center_x(Length::Fill)
@@ -484,7 +486,7 @@ pub fn view_update_skill_modal<'a>(
     if modal.status.locally_modified {
         card = card.push(
             container(
-                ui_text("检测到该 Skill 自安装后在本地有过手动修改：继续更新前会自动写入滚动快照备份，但将覆盖当前本地修改（可随时在「设置 → 快照与回滚」恢复）。")
+                ui_text("检测到该 Skill 自安装后在本地有过手动修改：继续更新将覆盖当前本地修改，建议先在「设置 → 数据与备份」创建手动备份。")
                     .size(12)
                     .color(tokens.warning),
             )
@@ -651,7 +653,7 @@ pub fn view_update_mcp_modal<'a>(
             .width(Length::Fill)
             .style(list_well_style(tokens)),
         container(
-            ui_text("安全保证：升级仅更新配置中的包版本号或远端 Endpoint，100% 保留您已填写的 env / headers / 自定义参数与启用状态，并在写前自动生成滚动快照备份。")
+            ui_text("安全保证：升级仅更新配置中的包版本号或远端 Endpoint，100% 保留您已填写的 env / headers / 自定义参数与启用状态。")
                 .size(11)
                 .color(tokens.success),
         )

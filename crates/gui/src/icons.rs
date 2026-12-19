@@ -1,6 +1,7 @@
 use crate::theme::UiTokens;
 use iced::widget::{container, svg};
 use iced::{Color, Element, Length};
+use std::sync::OnceLock;
 
 // === 简洁几何品牌矢量与窗口图标 ===
 const APP_LOGO_SVG: &[u8] = include_bytes!("../assets/brand/app_logo.svg");
@@ -93,56 +94,97 @@ pub fn load_window_icon() -> Option<iced::window::Icon> {
     iced::window::icon::from_rgba(rgba, w, h).ok()
 }
 
-/// 侧边栏与欢迎区品牌 Logo（纯矢量 SVG，任意 DPI 清晰锐利）
+/// 侧边栏与欢迎区品牌 Logo（纯矢量 SVG，任意 DPI 清晰锐利，句柄全局缓存）
 pub fn app_logo_image<'a, M: 'a>(size: f32) -> Element<'a, M> {
-    svg(svg::Handle::from_memory(APP_LOGO_SVG))
+    static HANDLE: OnceLock<svg::Handle> = OnceLock::new();
+    let handle = HANDLE
+        .get_or_init(|| svg::Handle::from_memory(APP_LOGO_SVG))
+        .clone();
+    svg(handle)
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .into()
 }
 
-/// 空状态极简透明矢量插画（自适应深浅色背景）
+/// 空状态极简透明矢量插画（自适应深浅色背景，句柄全局缓存）
 pub fn empty_hub_illustration<'a, M: 'a>(width: f32, tokens: UiTokens) -> Element<'a, M> {
+    static HANDLE: OnceLock<svg::Handle> = OnceLock::new();
+    let handle = HANDLE
+        .get_or_init(|| svg::Handle::from_memory(EMPTY_HUB_SVG))
+        .clone();
     let height = width * 0.5;
     let tint = tokens.text_muted;
-    svg(svg::Handle::from_memory(EMPTY_HUB_SVG))
+    svg(handle)
         .width(Length::Fixed(width))
         .height(Length::Fixed(height))
         .style(move |_theme, _status| svg::Style { color: Some(tint) })
         .into()
 }
 
-/// 渲染极简矢量 UI 图标
-pub fn ui_icon<'a, M: 'a>(icon: UiIcon, size: f32, color: Color) -> Element<'a, M> {
-    let bytes = match icon {
-        UiIcon::Globe => UI_GLOBE,
-        UiIcon::Folder => UI_FOLDER,
-        UiIcon::Grid => UI_GRID,
-        UiIcon::History => UI_HISTORY,
-        UiIcon::Refresh => UI_REFRESH,
-        UiIcon::Plus => UI_PLUS,
-        UiIcon::Copy => UI_COPY,
-        UiIcon::Trash => UI_TRASH,
-        UiIcon::Zap => UI_ZAP,
-        UiIcon::Edit => UI_EDIT,
-        UiIcon::External => UI_EXTERNAL,
-        UiIcon::Sun => UI_SUN,
-        UiIcon::Shield => UI_SHIELD,
-        UiIcon::Check => UI_CHECK,
-        UiIcon::X => UI_X,
-        UiIcon::Power => UI_POWER,
-        UiIcon::Store => UI_STORE,
-        UiIcon::Package => UI_PACKAGE,
-        UiIcon::Download => UI_DOWNLOAD,
-        UiIcon::Upgrade => UI_UPGRADE,
-        UiIcon::Settings => UI_SETTINGS,
-        UiIcon::Link => UI_LINK,
-        UiIcon::SidebarCollapse => UI_SIDEBAR_COLLAPSE,
-        UiIcon::SidebarExpand => UI_SIDEBAR_EXPAND,
-        UiIcon::Archive => UI_ARCHIVE,
+fn cached_ui_icon_handle(icon: UiIcon) -> svg::Handle {
+    static HANDLES: OnceLock<[svg::Handle; 25]> = OnceLock::new();
+    let table = HANDLES.get_or_init(|| {
+        [
+            svg::Handle::from_memory(UI_GLOBE),
+            svg::Handle::from_memory(UI_FOLDER),
+            svg::Handle::from_memory(UI_GRID),
+            svg::Handle::from_memory(UI_HISTORY),
+            svg::Handle::from_memory(UI_REFRESH),
+            svg::Handle::from_memory(UI_PLUS),
+            svg::Handle::from_memory(UI_COPY),
+            svg::Handle::from_memory(UI_TRASH),
+            svg::Handle::from_memory(UI_ZAP),
+            svg::Handle::from_memory(UI_EDIT),
+            svg::Handle::from_memory(UI_EXTERNAL),
+            svg::Handle::from_memory(UI_SUN),
+            svg::Handle::from_memory(UI_SHIELD),
+            svg::Handle::from_memory(UI_CHECK),
+            svg::Handle::from_memory(UI_X),
+            svg::Handle::from_memory(UI_POWER),
+            svg::Handle::from_memory(UI_STORE),
+            svg::Handle::from_memory(UI_PACKAGE),
+            svg::Handle::from_memory(UI_DOWNLOAD),
+            svg::Handle::from_memory(UI_UPGRADE),
+            svg::Handle::from_memory(UI_SETTINGS),
+            svg::Handle::from_memory(UI_LINK),
+            svg::Handle::from_memory(UI_SIDEBAR_COLLAPSE),
+            svg::Handle::from_memory(UI_SIDEBAR_EXPAND),
+            svg::Handle::from_memory(UI_ARCHIVE),
+        ]
+    });
+    let idx = match icon {
+        UiIcon::Globe => 0,
+        UiIcon::Folder => 1,
+        UiIcon::Grid => 2,
+        UiIcon::History => 3,
+        UiIcon::Refresh => 4,
+        UiIcon::Plus => 5,
+        UiIcon::Copy => 6,
+        UiIcon::Trash => 7,
+        UiIcon::Zap => 8,
+        UiIcon::Edit => 9,
+        UiIcon::External => 10,
+        UiIcon::Sun => 11,
+        UiIcon::Shield => 12,
+        UiIcon::Check => 13,
+        UiIcon::X => 14,
+        UiIcon::Power => 15,
+        UiIcon::Store => 16,
+        UiIcon::Package => 17,
+        UiIcon::Download => 18,
+        UiIcon::Upgrade => 19,
+        UiIcon::Settings => 20,
+        UiIcon::Link => 21,
+        UiIcon::SidebarCollapse => 22,
+        UiIcon::SidebarExpand => 23,
+        UiIcon::Archive => 24,
     };
+    table[idx].clone()
+}
 
-    svg(svg::Handle::from_memory(bytes))
+/// 渲染极简矢量 UI 图标（使用预缓存句柄，动画高刷零额外开销）
+pub fn ui_icon<'a, M: 'a>(icon: UiIcon, size: f32, color: Color) -> Element<'a, M> {
+    svg(cached_ui_icon_handle(icon))
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .style(move |_theme, _status| svg::Style { color: Some(color) })
@@ -150,9 +192,33 @@ pub fn ui_icon<'a, M: 'a>(icon: UiIcon, size: f32, color: Color) -> Element<'a, 
 }
 
 struct AgentVisualSpec {
-    bytes: &'static [u8],
+    slot: usize,
     /// None 表示保留官方全彩 SVG 原色；Some 表示单色官方矢量按前景色着墨
     tint: Option<Color>,
+}
+
+fn cached_agent_svg_handle(slot: usize) -> svg::Handle {
+    static HANDLES: OnceLock<[svg::Handle; 15]> = OnceLock::new();
+    let table = HANDLES.get_or_init(|| {
+        [
+            svg::Handle::from_memory(ICON_CLAUDE_CODE),
+            svg::Handle::from_memory(ICON_CLAUDE_DESKTOP),
+            svg::Handle::from_memory(ICON_CODEX),
+            svg::Handle::from_memory(ICON_GEMINI_CLI),
+            svg::Handle::from_memory(ICON_ANTIGRAVITY),
+            svg::Handle::from_memory(ICON_CURSOR),
+            svg::Handle::from_memory(ICON_COPILOT),
+            svg::Handle::from_memory(ICON_VSCODE),
+            svg::Handle::from_memory(ICON_OPENCODE),
+            svg::Handle::from_memory(ICON_WINDSURF),
+            svg::Handle::from_memory(ICON_KIRO),
+            svg::Handle::from_memory(ICON_TRAE),
+            svg::Handle::from_memory(ICON_CLINE_ROO),
+            svg::Handle::from_memory(ICON_SHARED_AGENTS),
+            svg::Handle::from_memory(ICON_CUSTOM_AGENT),
+        ]
+    });
+    table[slot.min(table.len() - 1)].clone()
 }
 
 fn agent_visual_spec(agent_id: &str, tokens: UiTokens, dimmed: bool) -> AgentVisualSpec {
@@ -169,47 +235,47 @@ fn agent_visual_spec(agent_id: &str, tokens: UiTokens, dimmed: bool) -> AgentVis
 
     match agent_id {
         "claude-code" => AgentVisualSpec {
-            bytes: ICON_CLAUDE_CODE,
+            slot: 0,
             tint: dimmed.then_some(tokens.text_muted),
         },
         "claude-desktop" => AgentVisualSpec {
-            bytes: ICON_CLAUDE_DESKTOP,
+            slot: 1,
             tint: Some(mono_fg),
         },
         "codex" => AgentVisualSpec {
-            bytes: ICON_CODEX,
+            slot: 2,
             tint: Some(mono_fg),
         },
         "gemini-cli" => AgentVisualSpec {
-            bytes: ICON_GEMINI_CLI,
+            slot: 3,
             tint: dimmed.then_some(tokens.text_muted),
         },
         "antigravity" => AgentVisualSpec {
-            bytes: ICON_ANTIGRAVITY,
+            slot: 4,
             tint: dimmed.then_some(tokens.text_muted),
         },
         "cursor" => AgentVisualSpec {
-            bytes: ICON_CURSOR,
+            slot: 5,
             tint: Some(mono_fg),
         },
         "copilot" => AgentVisualSpec {
-            bytes: ICON_COPILOT,
+            slot: 6,
             tint: Some(mono_fg),
         },
         "vscode" => AgentVisualSpec {
-            bytes: ICON_VSCODE,
+            slot: 7,
             tint: dimmed.then_some(tokens.text_muted),
         },
         "opencode" => AgentVisualSpec {
-            bytes: ICON_OPENCODE,
+            slot: 8,
             tint: Some(mono_fg),
         },
         "windsurf" => AgentVisualSpec {
-            bytes: ICON_WINDSURF,
+            slot: 9,
             tint: Some(mono_fg),
         },
         "kiro" => AgentVisualSpec {
-            bytes: ICON_KIRO,
+            slot: 10,
             tint: Some(if dimmed {
                 tokens.text_muted
             } else if tokens.is_dark {
@@ -219,7 +285,7 @@ fn agent_visual_spec(agent_id: &str, tokens: UiTokens, dimmed: bool) -> AgentVis
             }),
         },
         "trae" => AgentVisualSpec {
-            bytes: ICON_TRAE,
+            slot: 11,
             tint: if dimmed {
                 Some(tokens.text_muted)
             } else if tokens.is_dark {
@@ -229,15 +295,15 @@ fn agent_visual_spec(agent_id: &str, tokens: UiTokens, dimmed: bool) -> AgentVis
             },
         },
         "cline-roo" => AgentVisualSpec {
-            bytes: ICON_CLINE_ROO,
+            slot: 12,
             tint: Some(mono_fg),
         },
         "shared-agents" => AgentVisualSpec {
-            bytes: ICON_SHARED_AGENTS,
+            slot: 13,
             tint: Some(neutral_fg),
         },
         _ => AgentVisualSpec {
-            bytes: ICON_CUSTOM_AGENT,
+            slot: 14,
             tint: Some(neutral_fg),
         },
     }
@@ -252,7 +318,7 @@ pub fn agent_brand_badge<'a, M: 'a>(
 ) -> Element<'a, M> {
     let spec = agent_visual_spec(agent_id, tokens, dimmed);
     let tint = spec.tint;
-    let icon = svg(svg::Handle::from_memory(spec.bytes))
+    let icon = svg(cached_agent_svg_handle(spec.slot))
         .width(Length::Fixed(icon_size))
         .height(Length::Fixed(icon_size))
         .style(move |_theme, _status| svg::Style { color: tint });

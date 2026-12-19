@@ -5,7 +5,7 @@ use crate::app::{
 use crate::i18n::Strings;
 use crate::icons::{agent_brand_badge, empty_hub_illustration, ui_icon, UiIcon};
 use crate::theme::{
-    checkbox_indicator, divider, drawer_style, ghost_action_button_style,
+    badge_style, checkbox_indicator, divider, drawer_style, ghost_action_button_style,
     ghost_danger_button_style, list_well_style, modal_card_style, modern_editor_style,
     modern_input_style, mono_text, nav_button_style, pill_badge_style, primary_button_style,
     recessed_track_style, section_eyebrow, segmented_button_style, selectable_row_style,
@@ -34,6 +34,63 @@ pub fn view_agent_mcp_panel<'a>(
         s.secrets_visible
     };
 
+    let query = app.search_query.trim().to_ascii_lowercase();
+    let servers: Vec<&McpServerEntry> = app
+        .snapshot
+        .mcp_servers
+        .iter()
+        .filter(|m| m.agent_id == agent.id)
+        .filter(|m| {
+            if query.is_empty() {
+                return true;
+            }
+            m.name.to_ascii_lowercase().contains(&query)
+                || m.transport.summary().to_ascii_lowercase().contains(&query)
+        })
+        .collect();
+
+    let agent_probing_any = servers
+        .iter()
+        .any(|m| app.probing_mcps.contains(&(m.agent_id.clone(), m.name.clone())));
+    let probe_all_label = if app.batch_probe_active && app.batch_probe_total > 0 {
+        format!(
+            "{} ({}/{})",
+            s.btn_probing_all, app.batch_probe_done, app.batch_probe_total
+        )
+    } else if agent_probing_any {
+        s.btn_probing_all.to_string()
+    } else {
+        s.btn_probe_all.to_string()
+    };
+
+    let mut probe_all_btn = button(
+        row![
+            ui_icon(
+                UiIcon::Zap,
+                13.0,
+                if app.batch_probe_active || agent_probing_any {
+                    tokens.accent
+                } else {
+                    tokens.text_secondary
+                }
+            ),
+            text(probe_all_label)
+                .size(12)
+                .font(FONT_UI_BOLD)
+                .wrapping(text::Wrapping::None),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding([7, 13])
+    .style(subtle_button_style(
+        tokens,
+        app.batch_probe_active || agent_probing_any,
+    ));
+    if !servers.is_empty() && !app.batch_probe_active {
+        probe_all_btn = probe_all_btn.on_press(Message::ProbeAllAgentMcps(agent.id.clone()));
+    }
+
     let mut toolbar = row![
         button(
             row![
@@ -48,6 +105,7 @@ pub fn view_agent_mcp_panel<'a>(
         .padding([7, 14])
         .style(primary_button_style(tokens))
         .on_press(Message::OpenMcpAddModal(agent.id.clone())),
+        probe_all_btn,
         button(
             row![
                 ui_icon(
@@ -87,21 +145,6 @@ pub fn view_agent_mcp_panel<'a>(
             .on_press(Message::OpenPath(cfg_path.clone())),
         );
     }
-
-    let query = app.search_query.trim().to_ascii_lowercase();
-    let servers: Vec<&McpServerEntry> = app
-        .snapshot
-        .mcp_servers
-        .iter()
-        .filter(|m| m.agent_id == agent.id)
-        .filter(|m| {
-            if query.is_empty() {
-                return true;
-            }
-            m.name.to_ascii_lowercase().contains(&query)
-                || m.transport.summary().to_ascii_lowercase().contains(&query)
-        })
-        .collect();
 
     let body: Element<'a, Message> = if servers.is_empty() {
         container(
@@ -159,6 +202,19 @@ pub fn view_agent_mcp_panel<'a>(
             .spacing(6)
             .align_y(Alignment::Center);
 
+            if srv.managed {
+                badge_row = badge_row.push(
+                    container(
+                        text(s.badge_managed)
+                            .size(10)
+                            .color(tokens.accent)
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .padding([2, 7])
+                    .style(pill_badge_style(tokens.accent_soft, tokens.accent)),
+                );
+            }
+
             if probing {
                 badge_row = badge_row.push(
                     container(
@@ -203,7 +259,7 @@ pub fn view_agent_mcp_panel<'a>(
                         container(
                             row![
                                 ui_icon(UiIcon::X, 10.0, tokens.danger),
-                                text("Probe Failed")
+                                text(s.mcp_probe_failed)
                                     .size(10)
                                     .color(tokens.danger)
                                     .wrapping(text::Wrapping::None),
@@ -367,9 +423,13 @@ pub fn view_agent_mcp_panel<'a>(
                     button(ui_icon(UiIcon::Trash, 13.0, tokens.text_muted))
                         .padding([6, 8])
                         .style(ghost_danger_button_style(tokens))
-                        .on_press(Message::DeleteMcp {
-                            agent_id: srv.agent_id.clone(),
-                            server_name: srv.name.clone(),
+                        .on_press(if srv.managed {
+                            Message::OpenDeleteMcpModal(srv.clone())
+                        } else {
+                            Message::DeleteMcp {
+                                agent_id: srv.agent_id.clone(),
+                                server_name: srv.name.clone(),
+                            }
                         }),
                 );
 
@@ -404,6 +464,7 @@ pub fn view_mcp_detail_drawer<'a>(
         .snapshot
         .mcp_servers
         .iter()
+        .chain(app.snapshot.hub_only_mcps.iter())
         .find(|m| &m.agent_id == agent_id && &m.name == server_name)?;
 
     let key = (srv.agent_id.clone(), srv.name.clone());
@@ -445,24 +506,39 @@ pub fn view_mcp_detail_drawer<'a>(
     .spacing(6)
     .align_y(Alignment::Center);
 
+    let mut meta_title_row = row![
+        agent_brand_badge(&srv.agent_id, tokens, 22.0, false),
+        ui_text(&srv.name)
+            .size(16)
+            .font(FONT_UI_BOLD)
+            .color(tokens.text_primary),
+        container(
+            mono_text(srv.transport.kind_label())
+                .size(10)
+                .color(tokens.text_secondary)
+        )
+        .padding([2, 7])
+        .style(pill_badge_style(tokens.bg_recessed, tokens.border_strong)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    if srv.managed {
+        meta_title_row = meta_title_row.push(
+            container(
+                text(s.badge_managed)
+                    .size(10)
+                    .color(tokens.accent)
+                    .wrapping(text::Wrapping::None),
+            )
+            .padding([2, 7])
+            .style(pill_badge_style(tokens.accent_soft, tokens.accent)),
+        );
+    }
+
     let meta_box = container(
         column![
-            row![
-                agent_brand_badge(&srv.agent_id, tokens, 22.0, false),
-                ui_text(&srv.name)
-                    .size(16)
-                    .font(FONT_UI_BOLD)
-                    .color(tokens.text_primary),
-                container(
-                    mono_text(srv.transport.kind_label())
-                        .size(10)
-                        .color(tokens.text_secondary)
-                )
-                .padding([2, 7])
-                .style(pill_badge_style(tokens.bg_recessed, tokens.border_strong)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+            meta_title_row,
             mono_text(srv.transport.summary())
                 .size(11)
                 .color(tokens.text_secondary),
@@ -749,7 +825,7 @@ pub fn view_mcp_editor_modal<'a>(
         .align_y(Alignment::Center),
     ]
     .spacing(11)
-    .max_width(660);
+    .width(Length::Fill);
 
     if !modal.editing_existing {
         card = card.push(
@@ -778,6 +854,24 @@ pub fn view_mcp_editor_modal<'a>(
     }
 
     card = card.push(divider(tokens));
+
+    if modal.is_managed {
+        card = card.push(
+            container(
+                row![
+                    ui_icon(UiIcon::Link, 12.0, tokens.accent),
+                    ui_text(s.managed_mcp_edit_hint)
+                        .size(11)
+                        .color(tokens.accent),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([7, 11])
+            .width(Length::Fill)
+            .style(badge_style(tokens.accent_soft, tokens.accent)),
+        );
+    }
 
     match modal.tab {
         McpEditorTab::Form => {
@@ -921,12 +1015,19 @@ pub fn view_mcp_editor_modal<'a>(
         .spacing(10),
     );
 
-    container(container(card).padding(26).style(modal_card_style(tokens)))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
-        .into()
+    container(
+        container(card)
+            .padding(26)
+            .width(Length::Fill)
+            .max_width(712.0)
+            .style(modal_card_style(tokens)),
+    )
+    .padding(24)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .center_x(Length::Fill)
+    .center_y(Length::Fill)
+    .into()
 }
 
 /// 跨 Agent 一键复制并自动转译 MCP 弹窗（仅显示已安装 Agent + 一键全选/取消）
@@ -1178,12 +1279,19 @@ pub fn view_copy_mcp_modal<'a>(
         .spacing(10),
     ]
     .spacing(11)
-    .max_width(640);
+    .width(Length::Fill);
 
-    container(container(card).padding(26).style(modal_card_style(tokens)))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
-        .into()
+    container(
+        container(card)
+            .padding(26)
+            .width(Length::Fill)
+            .max_width(692.0)
+            .style(modal_card_style(tokens)),
+    )
+    .padding(24)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .center_x(Length::Fill)
+    .center_y(Length::Fill)
+    .into()
 }

@@ -2,17 +2,25 @@ use crate::app::{Message, SettingsTab, SkillsManagerApp, StoreKind};
 use crate::i18n::Strings;
 use crate::icons::{app_logo_image, ui_icon, UiIcon};
 use crate::theme::{
-    badge_style, checkbox_indicator, divider, ghost_danger_button_style, kpi_chip,
-    list_well_style, modern_input_style, mono_text, pill_badge_style, primary_button_style,
-    recessed_track_style, section_eyebrow, segmented_button_style, selectable_row_style,
-    subtle_button_style, surface_card_style, thin_scrollable_style, ui_text, UiTokens, FONT_MONO,
+    animated_pill_switch, badge_style, checkbox_indicator, danger_button_style, divider,
+    ghost_danger_button_style, kpi_chip, list_well_style, modern_input_style, mono_text,
+    nav_button_style, pill_badge_style, primary_button_style, recessed_track_style,
+    section_eyebrow, segmented_button_style, selectable_row_style, subtle_button_style,
+    surface_card_style, thin_scrollable_style, truncate_single_line, ui_text, UiTokens, FONT_MONO,
     FONT_UI_BOLD,
 };
 use crate::views::backups;
 use chrono::Local;
 use iced::widget::{button, column, container, row, scrollable, text, text_input, Space};
-use iced::{Alignment, Element, Length};
-use skills_manager_core::{CloseBehavior, CustomSourceKind, Language, ThemePreference};
+use iced::{Alignment, Background, Border, Color, Element, Length};
+use skills_manager_core::{
+    AppUpdateChannel, CloseBehavior, CustomSourceKind, Language, ThemePreference,
+};
+
+const GITHUB_REPO_URL: &str = "https://github.com/zyh778/skills-manager";
+const GITHUB_ISSUES_URL: &str = "https://github.com/zyh778/skills-manager/issues";
+const GITHUB_RELEASES_URL: &str = "https://github.com/zyh778/skills-manager/releases";
+const GITHUB_LICENSE_URL: &str = "https://github.com/zyh778/skills-manager/blob/main/LICENSE";
 
 fn format_bytes(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
@@ -24,17 +32,39 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-/// 独立一级「设置」中心（4 分组标签 + 舒适限宽响应式卡片布局，清爽无冗余顶栏）
+/// 独立一级「设置」中心（5 分组标签 + 舒适限宽响应式卡片布局，清爽无冗余顶栏）
 pub fn view_settings_page<'a>(
     app: &'a SkillsManagerApp,
     tokens: UiTokens,
     s: Strings,
 ) -> Element<'a, Message> {
     let tab_pad = if app.window_width < 1100.0 {
-        [6, 11]
+        [6, 10]
     } else {
-        [6, 15]
+        [6, 14]
     };
+
+    let has_app_update = app
+        .app_update_result
+        .as_ref()
+        .is_some_and(|r| r.has_update);
+
+    let mut about_tab_row = row![
+        text(s.settings_tab_about)
+            .size(12)
+            .font(FONT_UI_BOLD)
+            .wrapping(text::Wrapping::None),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    if has_app_update {
+        about_tab_row = about_tab_row.push(
+            container(Space::with_width(Length::Fixed(6.0)))
+                .width(Length::Fixed(6.0))
+                .height(Length::Fixed(6.0))
+                .style(pill_badge_style(tokens.accent, tokens.accent)),
+        );
+    }
 
     let seg_tabs = container(
         row![
@@ -114,6 +144,13 @@ pub fn view_settings_page<'a>(
                 app.settings_tab == SettingsTab::DataBackups
             ))
             .on_press(Message::SelectSettingsTab(SettingsTab::DataBackups)),
+            button(about_tab_row)
+                .padding(tab_pad)
+                .style(segmented_button_style(
+                    tokens,
+                    app.settings_tab == SettingsTab::About
+                ))
+                .on_press(Message::SelectSettingsTab(SettingsTab::About)),
         ]
         .spacing(4),
     )
@@ -125,6 +162,7 @@ pub fn view_settings_page<'a>(
         SettingsTab::Network => view_network_tab(app, tokens, s),
         SettingsTab::Sources => view_sources_tab(app, tokens, s),
         SettingsTab::DataBackups => view_data_backups_tab(app, tokens, s),
+        SettingsTab::About => view_about_tab(app, tokens, s),
     };
 
     column![seg_tabs, content]
@@ -148,7 +186,78 @@ fn constrained_scroll<'a>(
     .into()
 }
 
-/// 分组 1：常规与外观（语言、主题、密钥脱敏、实时监听、关于与数据目录）
+fn swatch_dot<'a>(color: Color, border_col: Color) -> Element<'a, Message> {
+    container(Space::with_width(Length::Fixed(12.0)))
+        .width(Length::Fixed(12.0))
+        .height(Length::Fixed(12.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(color)),
+            border: Border {
+                color: border_col,
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn theme_palette_card<'a>(
+    pref: ThemePreference,
+    label: &'a str,
+    active: bool,
+    tokens: UiTokens,
+) -> Element<'a, Message> {
+    let preview = UiTokens::resolve(pref);
+    let swatches = if pref == ThemePreference::System {
+        let dark = UiTokens::dark();
+        let light = UiTokens::light();
+        row![
+            swatch_dot(dark.bg_canvas, tokens.border_strong),
+            swatch_dot(light.bg_canvas, tokens.border_strong),
+            swatch_dot(dark.accent, tokens.border_strong),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center)
+    } else {
+        row![
+            swatch_dot(preview.bg_canvas, tokens.border_strong),
+            swatch_dot(preview.bg_surface, tokens.border_strong),
+            swatch_dot(preview.accent, tokens.border_strong),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center)
+    };
+
+    let mut header_row = row![
+        swatches,
+        text(label)
+            .size(12)
+            .font(if active { FONT_UI_BOLD } else { crate::theme::FONT_UI })
+            .color(if active {
+                tokens.text_primary
+            } else {
+                tokens.text_secondary
+            })
+            .wrapping(text::Wrapping::None),
+        Space::with_width(Length::Fill),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    if active {
+        header_row = header_row.push(ui_icon(UiIcon::Check, 12.0, tokens.accent));
+    }
+
+    button(header_row)
+        .padding([9, 12])
+        .width(Length::Fill)
+        .style(selectable_row_style(tokens, active))
+        .on_press(Message::SetTheme(pref))
+        .into()
+}
+
+/// 分组 1：常规与外观（语言、多配色主题、启动与窗口行为、安全与实时监听）
 fn view_general_tab<'a>(
     app: &'a SkillsManagerApp,
     tokens: UiTokens,
@@ -176,34 +285,37 @@ fn view_general_tab<'a>(
     .padding(3)
     .style(recessed_track_style(tokens));
 
-    let theme_seg = container(
-        row![
-            button(text(s.theme_system).size(11).wrapping(text::Wrapping::None))
-                .padding([5, 12])
-                .style(segmented_button_style(
-                    tokens,
-                    app.settings.theme == ThemePreference::System
-                ))
-                .on_press(Message::SetTheme(ThemePreference::System)),
-            button(text(s.theme_dark).size(11).wrapping(text::Wrapping::None))
-                .padding([5, 12])
-                .style(segmented_button_style(
-                    tokens,
-                    app.settings.theme == ThemePreference::Dark
-                ))
-                .on_press(Message::SetTheme(ThemePreference::Dark)),
-            button(text(s.theme_light).size(11).wrapping(text::Wrapping::None))
-                .padding([5, 12])
-                .style(segmented_button_style(
-                    tokens,
-                    app.settings.theme == ThemePreference::Light
-                ))
-                .on_press(Message::SetTheme(ThemePreference::Light)),
-        ]
-        .spacing(4),
-    )
-    .padding(3)
-    .style(recessed_track_style(tokens));
+    let theme_options: [(ThemePreference, &str); 9] = [
+        (ThemePreference::System, s.theme_system),
+        (ThemePreference::Dark, s.theme_dark),
+        (ThemePreference::Light, s.theme_light),
+        (ThemePreference::MidnightBlue, s.theme_midnight),
+        (ThemePreference::Forest, s.theme_forest),
+        (ThemePreference::Amber, s.theme_amber),
+        (ThemePreference::Violet, s.theme_violet),
+        (ThemePreference::WarmPaper, s.theme_warm_paper),
+        (ThemePreference::MintLight, s.theme_mint_light),
+    ];
+
+    let cols = if app.main_content_width() < 640.0 { 2 } else { 3 };
+    let mut theme_grid = column![].spacing(8).width(Length::Fill);
+    for chunk in theme_options.chunks(cols) {
+        let mut r = row![].spacing(8).width(Length::Fill);
+        for (pref, lbl) in chunk {
+            r = r.push(theme_palette_card(
+                *pref,
+                lbl,
+                app.settings.theme == *pref,
+                tokens,
+            ));
+        }
+        if chunk.len() < cols {
+            for _ in 0..(cols - chunk.len()) {
+                r = r.push(Space::with_width(Length::Fill));
+            }
+        }
+        theme_grid = theme_grid.push(r);
+    }
 
     let appearance_card = container(
         column![
@@ -230,27 +342,24 @@ fn view_general_tab<'a>(
             .spacing(12)
             .align_y(Alignment::Center),
             divider(tokens),
-            row![
-                column![
-                    row![
-                        ui_icon(UiIcon::Sun, 13.0, tokens.text_secondary),
-                        text(s.settings_lbl_theme)
-                            .size(13)
-                            .font(FONT_UI_BOLD)
-                            .color(tokens.text_primary),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                    text(s.settings_lbl_theme_desc)
-                        .size(11)
-                        .color(tokens.text_muted),
+            column![
+                row![
+                    ui_icon(UiIcon::Sun, 13.0, tokens.text_secondary),
+                    text(s.settings_lbl_theme)
+                        .size(13)
+                        .font(FONT_UI_BOLD)
+                        .color(tokens.text_primary),
                 ]
-                .spacing(3)
-                .width(Length::Fill),
-                theme_seg,
+                .spacing(6)
+                .align_y(Alignment::Center),
+                text(s.settings_lbl_theme_desc)
+                    .size(11)
+                    .color(tokens.text_muted),
+                Space::with_height(Length::Fixed(2.0)),
+                theme_grid,
             ]
-            .spacing(12)
-            .align_y(Alignment::Center),
+            .spacing(5)
+            .width(Length::Fill),
         ]
         .spacing(12),
     )
@@ -441,100 +550,9 @@ fn view_general_tab<'a>(
     .width(Length::Fill)
     .style(surface_card_style(tokens, false));
 
-    let detected_agents = app.snapshot.agents.iter().filter(|a| a.detected).count();
-    let about_card = container(
-        column![
-            section_eyebrow(s.settings_sec_about, tokens),
-            row![
-                app_logo_image(34.0),
-                row![
-                    text("Skills Manager")
-                        .size(15)
-                        .font(FONT_UI_BOLD)
-                        .color(tokens.text_primary)
-                        .wrapping(text::Wrapping::None),
-                    container(
-                        mono_text(format!("v{}", env!("CARGO_PKG_VERSION")))
-                            .size(10)
-                            .color(tokens.text_secondary)
-                            .wrapping(text::Wrapping::None),
-                    )
-                    .padding([2, 7])
-                    .style(pill_badge_style(tokens.bg_recessed, tokens.border_strong)),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .width(Length::Fill),
-                kpi_chip(
-                    detected_agents.to_string(),
-                    "Agents",
-                    tokens.text_primary,
-                    tokens,
-                ),
-                kpi_chip(
-                    app.snapshot.skills.len().to_string(),
-                    "Skills",
-                    tokens.text_primary,
-                    tokens,
-                ),
-                kpi_chip(
-                    app.snapshot.mcp_servers.len().to_string(),
-                    "MCP",
-                    tokens.text_primary,
-                    tokens,
-                ),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-            divider(tokens),
-            row![
-                mono_text(format!(
-                    "{}: {}",
-                    s.settings_lbl_data_dir,
-                    app.engine.paths.root.display()
-                ))
-                .size(11)
-                .color(tokens.text_muted)
-                .width(Length::Fill),
-                button(
-                    row![
-                        ui_icon(UiIcon::Folder, 12.0, tokens.text_secondary),
-                        text(s.btn_change_data_dir)
-                            .size(11)
-                            .wrapping(text::Wrapping::None),
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center),
-                )
-                .padding([7, 12])
-                .style(subtle_button_style(tokens, false))
-                .on_press(Message::SelectSettingsTab(SettingsTab::DataBackups)),
-                button(
-                    row![
-                        ui_icon(UiIcon::External, 12.0, tokens.text_secondary),
-                        text(s.btn_open_data_dir)
-                            .size(11)
-                            .wrapping(text::Wrapping::None),
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center),
-                )
-                .padding([7, 12])
-                .style(subtle_button_style(tokens, false))
-                .on_press(Message::OpenPath(app.engine.paths.root.clone())),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        ]
-        .spacing(11),
-    )
-    .padding(18)
-    .width(Length::Fill)
-    .style(surface_card_style(tokens, false));
-
     constrained_scroll(
         tokens,
-        column![appearance_card, startup_window_card, security_card, about_card]
+        column![appearance_card, startup_window_card, security_card]
             .spacing(12)
             .width(Length::Fill)
             .into(),
@@ -1089,7 +1107,7 @@ fn view_sources_tab<'a>(
     )
 }
 
-/// 分组 4：数据与快照（自定义数据目录 + 自动快照开关 + 手动备份与恢复 + 缓存管理 + 快照列表）
+/// 分组 4：数据与备份（自定义数据目录 + 本地存储与缓存 + 手动备份与恢复 + 备份记录列表）
 fn view_data_backups_tab<'a>(
     app: &'a SkillsManagerApp,
     tokens: UiTokens,
@@ -1221,6 +1239,228 @@ fn view_data_backups_tab<'a>(
         .width(Length::Fill)
         .style(surface_card_style(tokens, false));
 
+    // === 中心仓托管模式卡片（仅全局作用域） ===
+    let managed_ov = &app.snapshot.managed;
+    let managed_on = managed_ov.enabled || app.engine.is_managed_mode_enabled();
+    let unmanaged_total = managed_ov.unmanaged_skill_count + managed_ov.unmanaged_mcp_count;
+    let needs_attention = unmanaged_total + managed_ov.broken_link_count;
+
+    let managed_status_badge = container(
+        text(if managed_on {
+            s.managed_status_on
+        } else {
+            s.managed_status_off
+        })
+        .size(10)
+        .color(if managed_on {
+            tokens.success
+        } else {
+            tokens.text_secondary
+        })
+        .wrapping(text::Wrapping::None),
+    )
+    .padding([2, 8])
+    .style(pill_badge_style(
+        if managed_on {
+            tokens.success_soft
+        } else {
+            tokens.bg_recessed
+        },
+        if managed_on {
+            tokens.success
+        } else {
+            tokens.border_strong
+        },
+    ));
+
+    let mut managed_col = column![
+        row![
+            section_eyebrow(s.settings_sec_managed, tokens),
+            managed_status_badge,
+            Space::with_width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        text(s.settings_managed_desc)
+            .size(11)
+            .color(tokens.text_muted),
+    ]
+    .spacing(10);
+
+    if managed_on {
+        let mut metrics_row = row![
+            kpi_chip(
+                managed_ov.hub_skill_count.to_string(),
+                "Skills",
+                tokens.text_primary,
+                tokens,
+            ),
+            kpi_chip(
+                managed_ov.hub_mcp_count.to_string(),
+                "MCP",
+                tokens.text_primary,
+                tokens,
+            ),
+            kpi_chip(
+                managed_ov.symlink_count.to_string(),
+                "Symlink",
+                tokens.accent,
+                tokens,
+            ),
+            kpi_chip(
+                managed_ov.junction_count.to_string(),
+                "Junction",
+                tokens.accent,
+                tokens,
+            ),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        if needs_attention > 0 {
+            let warn_txt = match app.settings.language {
+                Language::ZhCn => format!(
+                    "待归集 {unmanaged_total} · 断链 {}",
+                    managed_ov.broken_link_count
+                ),
+                Language::EnUs => format!(
+                    "Unmanaged {unmanaged_total} · Broken {}",
+                    managed_ov.broken_link_count
+                ),
+            };
+            metrics_row = metrics_row.push(
+                container(
+                    text(warn_txt)
+                        .size(10)
+                        .color(tokens.warning)
+                        .wrapping(text::Wrapping::None),
+                )
+                .padding([3, 9])
+                .style(pill_badge_style(tokens.warning_soft, tokens.warning)),
+            );
+        }
+
+        let mut sync_btn = button(
+            row![
+                ui_icon(
+                    UiIcon::Refresh,
+                    12.0,
+                    if needs_attention > 0 {
+                        tokens.primary_fg
+                    } else {
+                        tokens.text_secondary
+                    }
+                ),
+                text(s.btn_managed_sync_unmanaged)
+                    .size(11)
+                    .font(FONT_UI_BOLD)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 13])
+        .style(move |th, st| {
+            if needs_attention > 0 {
+                primary_button_style(tokens)(th, st)
+            } else {
+                subtle_button_style(tokens, false)(th, st)
+            }
+        });
+
+        let mut disable_btn = button(
+            text(s.btn_disable_managed)
+                .size(11)
+                .wrapping(text::Wrapping::None),
+        )
+        .padding([8, 13])
+        .style(danger_button_style(tokens));
+
+        if !app.managed_op_in_progress {
+            sync_btn = sync_btn.on_press(Message::OpenManagedEnableModal);
+            disable_btn = disable_btn.on_press(Message::OpenManagedDisableModal);
+        }
+
+        let open_skills_btn = button(
+            row![
+                ui_icon(UiIcon::Folder, 12.0, tokens.text_secondary),
+                text(s.btn_open_hub_skills)
+                    .size(11)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 12])
+        .style(subtle_button_style(tokens, false))
+        .on_press(Message::OpenPath(app.engine.paths.managed_skills_dir()));
+
+        let open_mcp_btn = button(
+            row![
+                ui_icon(UiIcon::Folder, 12.0, tokens.text_secondary),
+                text(s.btn_open_hub_mcp)
+                    .size(11)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 12])
+        .style(subtle_button_style(tokens, false))
+        .on_press(Message::OpenPath(app.engine.paths.managed_mcp_dir()));
+
+        managed_col = managed_col.push(metrics_row).push(
+            row![
+                sync_btn,
+                open_skills_btn,
+                open_mcp_btn,
+                Space::with_width(Length::Fill),
+                disable_btn,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+    } else {
+        let mut enable_btn = button(
+            row![
+                ui_icon(UiIcon::Link, 12.0, tokens.primary_fg),
+                text(s.btn_enable_managed)
+                    .size(12)
+                    .font(FONT_UI_BOLD)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 16])
+        .style(primary_button_style(tokens));
+        if !app.managed_op_in_progress {
+            enable_btn = enable_btn.on_press(Message::OpenManagedEnableModal);
+        }
+        managed_col = managed_col.push(row![enable_btn].align_y(Alignment::Center));
+    }
+
+    if app.managed_op_in_progress {
+        managed_col = managed_col.push(
+            container(
+                row![
+                    ui_icon(UiIcon::Link, 12.0, tokens.accent),
+                    text(s.bg_managed_migrating).size(11).color(tokens.accent),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 10])
+            .width(Length::Fill)
+            .style(badge_style(tokens.accent_soft, tokens.accent)),
+        );
+    }
+
+    let managed_hub_card = container(managed_col)
+        .padding(16)
+        .width(Length::Fill)
+        .style(surface_card_style(tokens, false));
+
     let cache_unit = match app.settings.language {
         Language::ZhCn => "个文件",
         Language::EnUs => "files",
@@ -1240,33 +1480,6 @@ fn view_data_backups_tab<'a>(
     let storage_card = container(
         column![
             section_eyebrow(s.settings_sec_storage, tokens),
-            button(
-                row![
-                    checkbox_indicator(
-                        tokens,
-                        app.settings.auto_backup,
-                        ui_icon(UiIcon::Check, 11.0, tokens.primary_fg)
-                    ),
-                    column![
-                        text(s.settings_lbl_auto_backup)
-                            .size(13)
-                            .font(FONT_UI_BOLD)
-                            .color(tokens.text_primary),
-                        text(s.settings_lbl_auto_backup_desc)
-                            .size(11)
-                            .color(tokens.text_muted),
-                    ]
-                    .spacing(3)
-                    .width(Length::Fill),
-                ]
-                .spacing(11)
-                .align_y(Alignment::Center),
-            )
-            .padding([10, 12])
-            .width(Length::Fill)
-            .style(selectable_row_style(tokens, app.settings.auto_backup))
-            .on_press(Message::SettingsToggleAutoBackup),
-            divider(tokens),
             row![
                 column![
                     text(s.settings_lbl_store_cache)
@@ -1413,10 +1626,376 @@ fn view_data_backups_tab<'a>(
 
     constrained_scroll(
         tokens,
-        column![data_dir_card, storage_card, manual_backup_card, backups_section]
-            .spacing(12)
-            .width(Length::Fill)
-            .into(),
+        column![
+            data_dir_card,
+            managed_hub_card,
+            storage_card,
+            manual_backup_card,
+            backups_section
+        ]
+        .spacing(12)
+        .width(Length::Fill)
+        .into(),
         960.0,
     )
+}
+
+/// 分组 5：关于（应用标识、应用版本检查更新、更新策略与项目支持链接；不包含任何数据目录与工作区统计）
+fn view_about_tab<'a>(
+    app: &'a SkillsManagerApp,
+    tokens: UiTokens,
+    s: Strings,
+) -> Element<'a, Message> {
+    let os_label = match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "macOS",
+        "linux" => "Linux",
+        other => other,
+    };
+    let current_ver = concat!("v", env!("CARGO_PKG_VERSION"));
+
+    let (status_label, status_color) = if app.checking_app_update {
+        (s.about_btn_checking.to_string(), tokens.accent)
+    } else if let Some(res) = &app.app_update_result {
+        if let Some(err) = &res.error {
+            (truncate_single_line(err, 64), tokens.danger)
+        } else if res.has_update {
+            let ver = res.latest_version.as_deref().unwrap_or("");
+            (format!("{} v{ver}", s.about_new_version), tokens.accent)
+        } else {
+            (s.about_up_to_date.to_string(), tokens.success)
+        }
+    } else {
+        (s.settings_never_checked.to_string(), tokens.text_muted)
+    };
+
+    let mut check_btn = button(
+        text(if app.checking_app_update {
+            s.about_btn_checking
+        } else {
+            s.about_btn_check_update
+        })
+        .size(13)
+        .font(FONT_UI_BOLD)
+        .wrapping(text::Wrapping::None),
+    )
+    .padding([9, 18])
+    .style(primary_button_style(tokens));
+    if !app.checking_app_update {
+        check_btn = check_btn.on_press(Message::CheckAppUpdateNow);
+    }
+
+    let mut hero_actions = row![].spacing(8).align_y(Alignment::Center);
+    if let Some(res) = &app.app_update_result {
+        if res.has_update {
+            if let Some(url) = &res.release_url {
+                let ver = res.latest_version.as_deref().unwrap_or("");
+                hero_actions = hero_actions.push(
+                    button(
+                        row![
+                            ui_icon(UiIcon::Download, 13.0, tokens.primary_fg),
+                            text(format!("{} v{ver}", s.about_btn_download_update))
+                                .size(12)
+                                .font(FONT_UI_BOLD)
+                                .wrapping(text::Wrapping::None),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([9, 16])
+                    .style(primary_button_style(tokens))
+                    .on_press(Message::OpenExternalUrl(url.clone())),
+                );
+            }
+            let mut recheck = button(
+                text(if app.checking_app_update {
+                    s.about_btn_checking
+                } else {
+                    s.about_btn_check_update
+                })
+                .size(12)
+                .wrapping(text::Wrapping::None),
+            )
+            .padding([9, 14])
+            .style(subtle_button_style(tokens, false));
+            if !app.checking_app_update {
+                recheck = recheck.on_press(Message::CheckAppUpdateNow);
+            }
+            hero_actions = hero_actions.push(recheck);
+        } else {
+            hero_actions = hero_actions.push(check_btn);
+        }
+    } else {
+        hero_actions = hero_actions.push(check_btn);
+    }
+
+    let logo_box = container(app_logo_image(42.0))
+        .width(Length::Fixed(64.0))
+        .height(Length::Fixed(64.0))
+        .center_x(Length::Fixed(64.0))
+        .center_y(Length::Fixed(64.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(tokens.bg_elevated)),
+            border: Border {
+                color: tokens.border_strong,
+                width: 1.0,
+                radius: 14.0.into(),
+            },
+            ..Default::default()
+        });
+
+    let hero_card = container(
+        row![
+            logo_box,
+            column![
+                text("Skills Manager")
+                    .size(21)
+                    .font(FONT_UI_BOLD)
+                    .color(tokens.text_primary),
+                text(format!("{} · {os_label}", s.about_subtitle_prefix))
+                    .size(12)
+                    .color(tokens.text_secondary),
+                row![
+                    mono_text(current_ver)
+                        .size(11)
+                        .color(tokens.text_muted)
+                        .wrapping(text::Wrapping::None),
+                    text("·").size(11).color(tokens.text_muted),
+                    ui_text(status_label)
+                        .size(11)
+                        .color(status_color),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(5)
+            .width(Length::Fill),
+            hero_actions,
+        ]
+        .spacing(16)
+        .align_y(Alignment::Center),
+    )
+    .padding(22)
+    .width(Length::Fill)
+    .style(surface_card_style(tokens, false));
+
+    // 左卡：版本与更新
+    let last_checked_text = app
+        .app_update_result
+        .as_ref()
+        .map(|r| r.checked_at)
+        .or(app.settings.app_last_update_check)
+        .map(|dt| dt.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_else(|| s.settings_never_checked.to_string());
+
+    let auto_check_status = if app.settings.app_auto_check_updates {
+        s.about_status_on
+    } else {
+        s.about_status_off
+    };
+
+    let channel_seg = container(
+        row![
+            button(
+                text(s.about_channel_stable)
+                    .size(11)
+                    .wrapping(text::Wrapping::None),
+            )
+            .padding([4, 10])
+            .style(segmented_button_style(
+                tokens,
+                app.settings.app_update_channel == AppUpdateChannel::Stable
+            ))
+            .on_press(Message::SettingsSetAppUpdateChannel(
+                AppUpdateChannel::Stable
+            )),
+            button(
+                text(s.about_channel_prerelease)
+                    .size(11)
+                    .wrapping(text::Wrapping::None),
+            )
+            .padding([4, 10])
+            .style(segmented_button_style(
+                tokens,
+                app.settings.app_update_channel == AppUpdateChannel::Prerelease
+            ))
+            .on_press(Message::SettingsSetAppUpdateChannel(
+                AppUpdateChannel::Prerelease
+            )),
+        ]
+        .spacing(3),
+    )
+    .padding(2)
+    .style(recessed_track_style(tokens));
+
+    let version_card = container(
+        column![
+            section_eyebrow(s.about_sec_version, tokens),
+            button(
+                row![
+                    text(s.about_auto_check)
+                        .size(13)
+                        .color(tokens.text_primary)
+                        .width(Length::Fill),
+                    text(auto_check_status)
+                        .size(12)
+                        .color(tokens.text_muted),
+                    animated_pill_switch(tokens, app.app_auto_check_progress()),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .padding([8, 6])
+            .width(Length::Fill)
+            .style(nav_button_style(tokens, false))
+            .on_press(Message::SettingsToggleAppAutoCheck),
+            divider(tokens),
+            row![
+                text(s.about_channel)
+                    .size(13)
+                    .color(tokens.text_primary)
+                    .width(Length::Fill),
+                channel_seg,
+            ]
+            .padding([4, 6])
+            .spacing(10)
+            .align_y(Alignment::Center),
+            divider(tokens),
+            row![
+                text(s.about_current_version)
+                    .size(13)
+                    .color(tokens.text_primary)
+                    .width(Length::Fill),
+                mono_text(current_ver)
+                    .size(12)
+                    .color(tokens.text_secondary),
+            ]
+            .padding([6, 6])
+            .spacing(10)
+            .align_y(Alignment::Center),
+            divider(tokens),
+            row![
+                text(s.about_last_check)
+                    .size(13)
+                    .color(tokens.text_primary)
+                    .width(Length::Fill),
+                mono_text(last_checked_text)
+                    .size(12)
+                    .color(tokens.text_secondary),
+            ]
+            .padding([6, 6])
+            .spacing(10)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(8),
+    )
+    .padding(18)
+    .width(Length::Fill)
+    .style(surface_card_style(tokens, false));
+
+    // 右卡：项目与支持
+    let link_row = |icon: UiIcon, label: &'a str, extra: Option<&'a str>, url: &'static str| {
+        let mut r = row![
+            ui_icon(icon, 14.0, tokens.text_secondary),
+            text(label)
+                .size(13)
+                .color(tokens.text_primary)
+                .width(Length::Fill),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        if let Some(sub) = extra {
+            r = r.push(mono_text(sub).size(11).color(tokens.text_muted));
+        }
+        r = r.push(ui_icon(UiIcon::External, 12.0, tokens.text_muted));
+        button(r)
+            .padding([9, 8])
+            .width(Length::Fill)
+            .style(nav_button_style(tokens, false))
+            .on_press(Message::OpenExternalUrl(url.to_string()))
+    };
+
+    let project_card = container(
+        column![
+            section_eyebrow(s.about_sec_project, tokens),
+            link_row(UiIcon::Shield, s.about_link_issue, None, GITHUB_ISSUES_URL),
+            divider(tokens),
+            link_row(UiIcon::Globe, s.about_link_github, None, GITHUB_REPO_URL),
+            divider(tokens),
+            link_row(
+                UiIcon::History,
+                s.about_link_changelog,
+                None,
+                GITHUB_RELEASES_URL
+            ),
+            divider(tokens),
+            link_row(
+                UiIcon::Archive,
+                s.about_link_license,
+                Some("MIT"),
+                GITHUB_LICENSE_URL
+            ),
+        ]
+        .spacing(6),
+    )
+    .padding(18)
+    .width(Length::Fill)
+    .style(surface_card_style(tokens, false));
+
+    let lower_grid: Element<'a, Message> = if app.main_content_width() < 740.0 {
+        column![version_card, project_card]
+            .spacing(12)
+            .width(Length::Fill)
+            .into()
+    } else {
+        row![version_card, project_card]
+            .spacing(12)
+            .width(Length::Fill)
+            .align_y(Alignment::Start)
+            .into()
+    };
+
+    let mut page_col = column![hero_card].spacing(12).width(Length::Fill);
+
+    if let Some(res) = &app.app_update_result {
+        if res.has_update {
+            if let Some(notes) = &res.release_notes {
+                let title = res
+                    .release_name
+                    .clone()
+                    .unwrap_or_else(|| format!("v{}", res.latest_version.as_deref().unwrap_or("")));
+                let summary_lines: String = notes
+                    .lines()
+                    .take(8)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                page_col = page_col.push(
+                    container(
+                        column![
+                            row![
+                                ui_icon(UiIcon::Upgrade, 13.0, tokens.accent),
+                                ui_text(title)
+                                    .size(13)
+                                    .font(FONT_UI_BOLD)
+                                    .color(tokens.accent),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                            ui_text(summary_lines)
+                                .size(12)
+                                .color(tokens.text_secondary),
+                        ]
+                        .spacing(8),
+                    )
+                    .padding(16)
+                    .width(Length::Fill)
+                    .style(badge_style(tokens.accent_soft, tokens.accent)),
+                );
+            }
+        }
+    }
+
+    page_col = page_col.push(lower_grid);
+
+    constrained_scroll(tokens, page_col.into(), 920.0)
 }

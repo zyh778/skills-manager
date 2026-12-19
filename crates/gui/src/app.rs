@@ -1,40 +1,48 @@
+use crate::anim::{cyclic_phase, AnimatedValue};
 use crate::i18n::Strings;
 use crate::icons::{agent_brand_badge, app_logo_image, empty_hub_illustration, ui_icon, UiIcon};
 use crate::theme::{
-    badge_style, checkbox_indicator, danger_button_style, divider, drawer_style,
-    ghost_action_button_style, ghost_danger_button_style, hero_panel_style, kpi_chip,
-    modern_input_style, mono_text, nav_button_style, pill_badge_style, primary_button_style,
-    recessed_track_style, section_eyebrow, segmented_button_style, sidebar_style,
-    subtle_button_style, surface_card_style, thin_scrollable_style, truncate_single_line, ui_text,
-    UiTokens, FONT_UI, FONT_UI_BOLD,
+    activity_bar, badge_style, checkbox_indicator, countdown_hairline, danger_button_style,
+    divider, drawer_style, ghost_action_button_style, ghost_danger_button_style, hero_panel_style,
+    kpi_chip, modern_input_style, mono_text, nav_button_style, pill_badge_style,
+    primary_button_style, pulsing_dot, recessed_track_style, section_eyebrow,
+    segmented_button_style, sidebar_style, subtle_button_style, surface_card_style,
+    thin_scrollable_style, truncate_single_line, ui_text, UiTokens, FONT_UI, FONT_UI_BOLD,
 };
 use crate::tray::{subscribe_tray_actions, TrayAction, TrayController};
 use crate::views::{matrix, mcp, modals, settings, store, updates};
 use iced::futures::SinkExt;
+use iced::keyboard::{self, key::Named, Key};
 use iced::widget::{
-    button, column, container, markdown, row, scrollable, text, text_editor, text_input, tooltip,
-    Space,
+    button, column, container, markdown, mouse_area, opaque, row, scrollable, stack, text,
+    text_editor, text_input, tooltip, Space,
 };
-use iced::{window, Alignment, Element, Length, Subscription, Task, Theme};
+use iced::{
+    event, mouse, window, Alignment, Background, Color, Element, Event, Length, Subscription, Task,
+    Theme,
+};
 use skills_manager_core::{
     apply_mcp_update, apply_skill_updates, bind_mcp_registry_source, bind_skill_git_source,
-    check_single_mcp_update, check_workspace_updates, derive_skill_dir_aliases,
+    check_app_update, check_single_mcp_update, check_workspace_updates, derive_skill_dir_aliases,
     detect_binary_available, expand_user_path, fetch_skill_preview, find_linked_mcp_peers,
     find_linked_skill_peers, infer_mcp_source, materialize_mcp_transport, mcp_source_key,
     probe_github_connection, query_auto_start_enabled, query_mcp_store, query_skills_store,
-    skill_source_key, sync_auto_start, AppSettings, BackupEntry, CloseBehavior, ConflictResolution,
-    CopyOutcome, CoreEngine, CustomAgentSpec, CustomSourceKind, CustomStoreSource,
-    DataDirSwitchOutcome, GithubQuotaProbeResult, Language, ManualBackupSummary,
-    ManualRestoreSummary, McpFormat, McpProbeResult, McpRuntimeKind, McpServerEntry, McpSourceKind,
-    McpSourceRecord, McpStoreResponse, McpToggleCapability, McpTransport, McpUpdateAction,
-    McpUpdateKind, McpUpdateStatus, McpUpgradeMode, Scope, SkillEntry, SkillOrigin,
-    SkillSourceRecord, SkillStoreResponse, SkillUpdateBatchOutcome, SkillUpdateKind,
-    SkillUpdateStatus, SkillUpdateTarget, SourcesRegistry, StagedSkillBundle, StorageStats,
-    StoreMcpItem, StoreSkillItem, StoreSkillPreview, ThemePreference, WatchPlan, WorkspaceSnapshot,
+    skill_source_key, sort_mcp_store_items, sync_auto_start, sync_managed_mcp_to_enabled_agents,
+    AppSettings, AppUpdateChannel, AppUpdateCheckResult, BackupEntry, CloseBehavior,
+    ConflictResolution, CopyOutcome, CoreEngine, CustomAgentSpec, CustomSourceKind,
+    CustomStoreSource, DataDirSwitchOutcome, GithubQuotaProbeResult, Language, LinkKind,
+    ManagedConflictChoice, ManagedDisableReport, ManagedMigrationPlan, ManagedMigrationReport,
+    ManagedMigrationResolutions, ManualBackupSummary, ManualRestoreSummary, McpFormat,
+    McpProbeResult, McpRuntimeKind, McpServerEntry, McpSourceKind, McpSourceRecord,
+    McpStoreResponse, McpToggleCapability, McpTransport, McpUpdateAction, McpUpdateKind,
+    McpUpdateStatus, McpUpgradeMode, Scope, SkillEntry, SkillOrigin, SkillSourceRecord,
+    SkillStoreResponse, SkillUpdateBatchOutcome, SkillUpdateKind, SkillUpdateStatus,
+    SkillUpdateTarget, SourcesRegistry, StagedSkillBundle, StorageStats, StoreMcpItem,
+    StoreSkillItem, StoreSkillPreview, ThemePreference, WatchPlan, WorkspaceSnapshot,
     WorkspaceUpdateReport, WorkspaceWatcher,
 };
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -53,14 +61,7 @@ pub enum SettingsTab {
     Network,
     Sources,
     DataBackups,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BackupTypeFilter {
-    All,
-    McpConfig,
-    SkillDirectory,
-    ManualBundle,
+    About,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,10 +162,16 @@ pub struct DeleteModalState {
 }
 
 #[derive(Debug, Clone)]
+pub struct BatchDeleteModalState {
+    pub skills: Vec<SkillEntry>,
+}
+
+#[derive(Debug, Clone)]
 pub struct InstallModalState {
     pub tab: InstallTab,
     pub git_url: String,
     pub fetching: bool,
+    pub fetch_seq: u64,
     pub staged_bundle: Option<Arc<StagedSkillBundle>>,
     pub selected_candidate_indices: HashSet<usize>,
     pub target_agent_ids: HashSet<String>,
@@ -194,6 +201,7 @@ pub struct McpEditorModalState {
     pub existing_extra: BTreeMap<String, serde_json::Value>,
     pub existing_enabled: bool,
     pub existing_stashed: bool,
+    pub is_managed: bool,
     pub tab: McpEditorTab,
     pub name: String,
     pub transport_kind: McpTransportKind,
@@ -220,6 +228,7 @@ pub struct StoreSkillInstallModalState {
     pub target_scope: Scope,
     pub target_agent_ids: HashSet<String>,
     pub fetching: bool,
+    pub fetch_seq: u64,
     pub staged_bundle: Option<Arc<StagedSkillBundle>>,
     pub selected_candidate_indices: HashSet<usize>,
     pub error: Option<String>,
@@ -250,11 +259,11 @@ pub enum StoreKind {
 pub enum BatchUpdateItemKind {
     Skill {
         skill: SkillEntry,
-        status: SkillUpdateStatus,
+        status: Box<SkillUpdateStatus>,
     },
     Mcp {
         entry: McpServerEntry,
-        status: McpUpdateStatus,
+        status: Box<McpUpdateStatus>,
         action: McpUpdateAction,
         upgrade_mode: McpUpgradeMode,
     },
@@ -372,22 +381,52 @@ pub struct StoreUninstallModalState {
     pub selected_indices: HashSet<usize>,
 }
 
+#[derive(Debug, Clone)]
+pub struct DeleteMcpModalState {
+    pub entry: McpServerEntry,
+}
+
+#[derive(Debug, Clone)]
+pub struct ManagedEnableModalState {
+    pub plan: ManagedMigrationPlan,
+    pub resolutions: ManagedMigrationResolutions,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MatrixDeleteSkillsModalState {
+    /// (dir_name, display_name, is_managed, agent_count)
+    pub items: Vec<(String, String, bool, usize)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MatrixDeleteMcpsModalState {
+    /// (server_name, summary, is_managed, agent_count)
+    pub items: Vec<(String, String, bool, usize)>,
+}
+
 pub enum ActiveModal {
     CustomAgent(CustomAgentForm),
     CopySkill(CopyModalState),
     Conflict(ConflictModalState),
     DeleteSkill(DeleteModalState),
+    DeleteMcp(DeleteMcpModalState),
+    BatchDeleteSkills(BatchDeleteModalState),
+    MatrixDeleteSkills(MatrixDeleteSkillsModalState),
+    MatrixDeleteMcps(MatrixDeleteMcpsModalState),
     InstallSkill(InstallModalState),
-    McpEditor(McpEditorModalState),
+    McpEditor(Box<McpEditorModalState>),
     CopyMcp(CopyMcpModalState),
-    StoreSkillInstall(StoreSkillInstallModalState),
-    StoreSkillUpdate(StoreSkillUpdateModalState),
-    StoreMcpInstall(StoreMcpInstallModalState),
+    StoreSkillInstall(Box<StoreSkillInstallModalState>),
+    StoreSkillUpdate(Box<StoreSkillUpdateModalState>),
+    StoreMcpInstall(Box<StoreMcpInstallModalState>),
     StoreUninstall(StoreUninstallModalState),
     BatchUpdateReview(BatchUpdateReviewModalState),
     BindSource(BindSourceModalState),
-    UpdateSkill(UpdateSkillModalState),
-    UpdateMcp(UpdateMcpModalState),
+    UpdateSkill(Box<UpdateSkillModalState>),
+    UpdateMcp(Box<UpdateMcpModalState>),
+    ManagedEnable(Box<ManagedEnableModalState>),
+    ManagedDisable,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -423,7 +462,7 @@ pub enum Message {
         path: PathBuf,
         target_enabled: bool,
     },
-    ToggleSkillBatchSelect(PathBuf),
+    ToggleSkillBatchSelect(String, PathBuf),
     SelectAllVisibleSkills,
     ClearSkillBatchSelect,
     OpenCopyModalForSkill(SkillEntry),
@@ -444,6 +483,16 @@ pub enum Message {
     ConfirmDeleteSkill {
         permanent: bool,
     },
+    OpenBatchDeleteModal,
+    ConfirmBatchDeleteSkills {
+        permanent: bool,
+    },
+    BatchDeleteSkillsFinished {
+        deleted: usize,
+        removed_keys: Vec<(String, PathBuf)>,
+        errors: Vec<String>,
+        permanent: bool,
+    },
     // 安装 / 新建 Skill
     OpenInstallModal,
     InstallTabChanged(InstallTab),
@@ -452,7 +501,7 @@ pub enum Message {
     InstallLocalPicked(Option<PathBuf>),
     InstallGitUrlChanged(String),
     InstallFetchGit,
-    InstallBundleReady(Result<Arc<StagedSkillBundle>, String>),
+    InstallBundleReady(u64, Result<Arc<StagedSkillBundle>, String>),
     InstallToggleCandidate(usize),
     InstallSelectAllCandidates,
     InstallClearCandidates,
@@ -494,6 +543,12 @@ pub enum Message {
     },
     ProbeMcp(McpServerEntry),
     McpProbeFinished(McpProbeResult),
+    ProbeAllAgentMcps(String),
+    ProbeAllMatrixMcps,
+    BatchMcpProbeItemFinished {
+        result: McpProbeResult,
+        mirror_keys: Vec<(String, String)>,
+    },
     OpenMcpAddModal(String),
     OpenMcpEditModal(McpServerEntry),
     McpEditorTabChanged(McpEditorTab),
@@ -518,17 +573,14 @@ pub enum Message {
         source: McpServerEntry,
         target_agent_id: String,
     },
-    // 快照回滚、手动备份、存储清理与文件监听
+    // 手动备份、存储清理与文件监听
     ReloadBackups,
     RestoreBackup(String),
     BackupEntryRestored(Result<BackupEntry, String>),
     DeleteBackup(String),
-    SetMaxBackups(usize),
-    SetBackupTypeFilter(BackupTypeFilter),
     ArmClearAllBackups,
     CancelClearAllBackups,
     ConfirmClearAllBackups,
-    SettingsToggleAutoBackup,
     CreateManualBackupSnapshot,
     PickExportBackupZip,
     ExportBackupZipPicked(Option<PathBuf>),
@@ -563,7 +615,7 @@ pub enum Message {
     StoreSkillInstallToggleCandidate(usize),
     StoreSkillInstallSelectAllCandidates,
     StoreSkillInstallClearCandidates,
-    StoreSkillBundleReady(Result<Arc<StagedSkillBundle>, String>),
+    StoreSkillBundleReady(u64, Result<Arc<StagedSkillBundle>, String>),
     ExecuteStoreSkillInstall,
     // MCP 商店
     McpStoreQueryChanged(String),
@@ -578,10 +630,10 @@ pub enum Message {
     OpenStoreMcpInstallModal(StoreMcpItem),
     OpenStoreMcpUpdate(StoreMcpItem),
     StoreMcpUpdateChecked {
-        item: StoreMcpItem,
+        item: Box<StoreMcpItem>,
         primary: McpServerEntry,
         peers: Vec<McpServerEntry>,
-        status: McpUpdateStatus,
+        status: Box<McpUpdateStatus>,
     },
     OpenStoreMcpUninstallModal(StoreMcpItem),
     StoreUninstallToggle(usize),
@@ -602,15 +654,26 @@ pub enum Message {
     StoreMcpClearAgents,
     ExecuteStoreMcpInstall,
     // 独立设置中心、自定义源、数据目录、窗口与系统托盘
+    AnimationTick(Instant),
+    EscapePressed,
     WindowOpened(window::Id),
     WindowCloseRequested(window::Id),
     WindowResized(window::Id, f32, f32),
     TrayEvent(TrayAction),
     ToggleSidebarCollapsed,
+    SidebarResizeStart,
+    SidebarResizeMove(f32),
+    SidebarResizeEnd,
+    SidebarResizeHover(bool),
+    SidebarResizeReset,
     SelectSettingsTab(SettingsTab),
     OpenSettingsSources(StoreKind),
     SetLanguage(Language),
     SetTheme(ThemePreference),
+    CheckAppUpdateNow,
+    AppUpdateChecked(AppUpdateCheckResult),
+    SettingsToggleAppAutoCheck,
+    SettingsSetAppUpdateChannel(AppUpdateChannel),
     SettingsToggleAutoStart,
     SettingsSetCloseBehavior(CloseBehavior),
     SettingsDataDirChanged(String),
@@ -677,6 +740,73 @@ pub enum Message {
         mcp_errors: Vec<String>,
     },
     OpenExternalUrl(String),
+    // 中心仓托管模式
+    OpenManagedSettings,
+    OpenManagedEnableModal,
+    ManagedPlanReady(std::result::Result<ManagedMigrationPlan, String>),
+    ManagedSetSkillChoice(String, ManagedConflictChoice),
+    ManagedSetMcpChoice(String, ManagedConflictChoice),
+    ConfirmEnableManagedMode,
+    ManagedEnableFinished(std::result::Result<ManagedMigrationReport, String>),
+    OpenManagedDisableModal,
+    ConfirmDisableManagedMode,
+    ManagedDisableFinished(std::result::Result<ManagedDisableReport, String>),
+    ConfirmPurgeManagedSkill {
+        dir_name: String,
+        permanent: bool,
+    },
+    OpenDeleteMcpModal(McpServerEntry),
+    ConfirmUnlinkManagedMcp {
+        agent_id: String,
+        server_name: String,
+    },
+    ConfirmPurgeManagedMcp {
+        server_name: String,
+        permanent: bool,
+    },
+    // 矩阵跨全端统一管理（批量启停、批量探活、统一删除与快捷新增 MCP）
+    OpenMatrixAddMcpModal,
+    MatrixToggleSelectSkill(String),
+    MatrixSelectAllVisibleSkills,
+    MatrixClearSkillSelection,
+    MatrixToggleSelectMcp(String),
+    MatrixSelectAllVisibleMcps,
+    MatrixClearMcpSelection,
+    MatrixToggleSkillAllAgents {
+        dir_name: String,
+        target_enabled: bool,
+    },
+    MatrixBatchToggleSkillsAllAgents {
+        target_enabled: bool,
+    },
+    MatrixToggleMcpAllAgents {
+        server_name: String,
+        target_enabled: bool,
+    },
+    MatrixBatchToggleMcpsAllAgents {
+        target_enabled: bool,
+    },
+    OpenMatrixDeleteSkillsModal(Vec<(String, String, bool, usize)>),
+    OpenMatrixBatchDeleteSkillsModal,
+    ConfirmMatrixDeleteSkills {
+        permanent: bool,
+    },
+    MatrixDeleteSkillsFinished {
+        deleted: usize,
+        errors: Vec<String>,
+        permanent: bool,
+    },
+    OpenMatrixDeleteMcpsModal(Vec<(String, String, bool, usize)>),
+    OpenMatrixBatchDeleteMcpsModal,
+    ConfirmMatrixDeleteMcps {
+        permanent: bool,
+    },
+    MatrixDeleteMcpsFinished {
+        deleted: usize,
+        errors: Vec<String>,
+        permanent: bool,
+    },
+    ProbeSelectedMatrixMcps,
 }
 
 pub struct SkillsManagerApp {
@@ -690,6 +820,12 @@ pub struct SkillsManagerApp {
     pub selected_mcp_key: Option<(String, String)>,
     pub probing_mcps: HashSet<(String, String)>,
     pub probe_results: HashMap<(String, String), McpProbeResult>,
+    pub batch_probe_active: bool,
+    pub batch_probe_total: usize,
+    pub batch_probe_done: usize,
+    pub batch_probe_ok: usize,
+    pub batch_probe_auth: usize,
+    pub batch_probe_fail: usize,
     pub backups: Vec<BackupEntry>,
     pub watcher_enabled: bool,
     // 商店状态（Skills 商店 & MCP 商店）
@@ -716,8 +852,18 @@ pub struct SkillsManagerApp {
     // 窗口实时尺寸（用于自适应响应式布局）
     pub window_width: f32,
     pub window_height: f32,
+    pub sidebar_resizing: bool,
+    pub sidebar_resize_hovered: bool,
+    last_sash_click: Option<Instant>,
+    pub matrix_skills_scroll_id: scrollable::Id,
+    pub matrix_mcp_scroll_id: scrollable::Id,
+    pub matrix_selected_skills: HashSet<String>,
+    pub matrix_selected_mcps: HashSet<String>,
     // 独立设置中心状态
     pub settings_tab: SettingsTab,
+    pub checking_app_update: bool,
+    pub app_update_result: Option<AppUpdateCheckResult>,
+    pub auto_app_update_dispatched: bool,
     pub settings_github_token: String,
     pub settings_show_token: bool,
     pub settings_http_proxy: String,
@@ -730,11 +876,12 @@ pub struct SkillsManagerApp {
     pub settings_new_source_location: String,
     pub settings_source_error: Option<String>,
     pub storage_stats: StorageStats,
-    pub backup_type_filter: BackupTypeFilter,
     pub confirm_clear_backups: bool,
     pub settings_data_dir_input: String,
     pub settings_data_dir_error: Option<String>,
     pub backup_op_in_progress: bool,
+    pub managed_op_in_progress: bool,
+    pub batch_delete_in_progress: bool,
     // 来源追踪与后台更新报告
     pub sources_registry: SourcesRegistry,
     pub update_report: WorkspaceUpdateReport,
@@ -746,6 +893,7 @@ pub struct SkillsManagerApp {
     tray: TrayController,
     auto_check_dispatched: bool,
     loading: bool,
+    initial_scan_done: bool,
     watch_plan: WatchPlan,
     watch_generation: u64,
     last_internal_write: Option<Instant>,
@@ -753,7 +901,8 @@ pub struct SkillsManagerApp {
     agent_tab: AgentTab,
     skill_filter: SkillFilter,
     selected_skill_key: Option<(String, PathBuf)>,
-    batch_selected_paths: HashSet<PathBuf>,
+    batch_selected_keys: HashSet<(String, PathBuf)>,
+    modal_fetch_seq: u64,
     preview_items: Vec<markdown::Item>,
     active_modal: Option<ActiveModal>,
     pending_copy_queue: VecDeque<PendingCopyJob>,
@@ -761,6 +910,16 @@ pub struct SkillsManagerApp {
     /// 保持暂存解压/克隆目录在队列复制期间存活
     active_install_bundle: Option<Arc<StagedSkillBundle>>,
     status_banner: Option<(String, bool)>,
+    status_banner_set_at: Option<Instant>,
+    // 帧率无关的按需原生动画状态（静止时零 CPU 占用）
+    anim_now: Instant,
+    anim_epoch: Instant,
+    sidebar_width_anim: AnimatedValue,
+    drawer_width_anim: AnimatedValue,
+    drawer_closing: bool,
+    modal_anim: AnimatedValue,
+    app_auto_check_anim: AnimatedValue,
+    matrix_batch_bar_anim: AnimatedValue,
 }
 
 impl SkillsManagerApp {
@@ -773,7 +932,7 @@ impl SkillsManagerApp {
             settings.auto_start = os_auto_start;
         }
         let active_scope = Scope::Global;
-        let backups = engine.list_backups().unwrap_or_default();
+        let backups = engine.list_manual_backups().unwrap_or_default();
         let storage_stats = engine.storage_stats();
         let sources_registry = engine.load_sources().unwrap_or_default();
         let data_dir_str = engine.paths.root.display().to_string();
@@ -793,6 +952,12 @@ impl SkillsManagerApp {
             selected_mcp_key: None,
             probing_mcps: HashSet::new(),
             probe_results: HashMap::new(),
+            batch_probe_active: false,
+            batch_probe_total: 0,
+            batch_probe_done: 0,
+            batch_probe_ok: 0,
+            batch_probe_auth: 0,
+            batch_probe_fail: 0,
             backups,
             watcher_enabled: true,
             skill_store_query: String::new(),
@@ -817,7 +982,17 @@ impl SkillsManagerApp {
             selected_store_mcp_id: None,
             window_width: 1360.0,
             window_height: 860.0,
+            sidebar_resizing: false,
+            sidebar_resize_hovered: false,
+            last_sash_click: None,
+            matrix_skills_scroll_id: scrollable::Id::unique(),
+            matrix_mcp_scroll_id: scrollable::Id::unique(),
+            matrix_selected_skills: HashSet::new(),
+            matrix_selected_mcps: HashSet::new(),
             settings_tab: SettingsTab::General,
+            checking_app_update: false,
+            app_update_result: None,
+            auto_app_update_dispatched: false,
             settings_github_token: settings.github_token.clone().unwrap_or_default(),
             settings_show_token: false,
             settings_http_proxy: settings.http_proxy.clone().unwrap_or_default(),
@@ -830,11 +1005,12 @@ impl SkillsManagerApp {
             settings_new_source_location: String::new(),
             settings_source_error: None,
             storage_stats,
-            backup_type_filter: BackupTypeFilter::All,
             confirm_clear_backups: false,
             settings_data_dir_input: data_dir_str,
             settings_data_dir_error: None,
             backup_op_in_progress: false,
+            managed_op_in_progress: false,
+            batch_delete_in_progress: false,
             sources_registry,
             update_report: WorkspaceUpdateReport::default(),
             checking_updates: false,
@@ -845,6 +1021,7 @@ impl SkillsManagerApp {
             tray,
             auto_check_dispatched: false,
             loading: true,
+            initial_scan_done: false,
             watch_plan: WatchPlan::default(),
             watch_generation: 0,
             last_internal_write: None,
@@ -852,13 +1029,41 @@ impl SkillsManagerApp {
             agent_tab: AgentTab::Skills,
             skill_filter: SkillFilter::All,
             selected_skill_key: None,
-            batch_selected_paths: HashSet::new(),
+            batch_selected_keys: HashSet::new(),
+            modal_fetch_seq: 0,
             preview_items: Vec::new(),
             active_modal: None,
             pending_copy_queue: VecDeque::new(),
             batch_copy_stats: BatchCopyStats::default(),
             active_install_bundle: None,
             status_banner: None,
+            status_banner_set_at: None,
+            anim_now: Instant::now(),
+            anim_epoch: Instant::now(),
+            sidebar_width_anim: AnimatedValue::new(
+                if settings.sidebar_collapsed {
+                    66.0
+                } else {
+                    settings
+                        .sidebar_width
+                        .map(|w| w as f32)
+                        .unwrap_or(264.0)
+                        .clamp(196.0, 440.0)
+                },
+                Instant::now(),
+            ),
+            drawer_width_anim: AnimatedValue::new(0.0, Instant::now()),
+            drawer_closing: false,
+            modal_anim: AnimatedValue::new(0.0, Instant::now()),
+            app_auto_check_anim: AnimatedValue::new(
+                if settings.app_auto_check_updates {
+                    1.0
+                } else {
+                    0.0
+                },
+                Instant::now(),
+            ),
+            matrix_batch_bar_anim: AnimatedValue::new(0.0, Instant::now()),
         };
 
         let scan_task = Self::spawn_scan(engine, active_scope, settings);
@@ -877,9 +1082,12 @@ impl SkillsManagerApp {
     }
 
     fn trigger_rescan(&mut self) -> Task<Message> {
-        self.loading = true;
+        // 首次启动后不再触发全屏 loading 闪屏，避免滚动容器卸载重置到顶部
+        if !self.initial_scan_done {
+            self.loading = true;
+        }
         self.last_internal_write = Some(Instant::now());
-        self.backups = self.engine.list_backups().unwrap_or_default();
+        self.backups = self.engine.list_manual_backups().unwrap_or_default();
         Self::spawn_scan(
             self.engine.clone(),
             self.active_scope.clone(),
@@ -888,12 +1096,100 @@ impl SkillsManagerApp {
     }
 
     fn trigger_quiet_rescan(&mut self) -> Task<Message> {
-        self.backups = self.engine.list_backups().unwrap_or_default();
+        self.backups = self.engine.list_manual_backups().unwrap_or_default();
         Self::spawn_scan(
             self.engine.clone(),
             self.active_scope.clone(),
             self.settings.clone(),
         )
+    }
+
+    fn dispatch_app_update_check(&mut self) -> Task<Message> {
+        if self.checking_app_update {
+            return Task::none();
+        }
+        self.checking_app_update = true;
+        let settings = self.settings.clone();
+        let channel = settings.app_update_channel;
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        Task::perform(
+            async move {
+                check_app_update(&settings, "zyh778/skills-manager", &current, channel).await
+            },
+            Message::AppUpdateChecked,
+        )
+    }
+
+    fn start_batch_mcp_probe(&mut self, entries: Vec<McpServerEntry>) -> Task<Message> {
+        if entries.is_empty() || self.batch_probe_active {
+            return Task::none();
+        }
+
+        // 按 (server_name_lower + transport 序列化) 去重，避免矩阵中多 Agent 相同 MCP 重复拉起多个子进程
+        let mut groups: Vec<(McpServerEntry, Vec<(String, String)>)> = Vec::new();
+        let mut group_idx_by_sig: HashMap<String, usize> = HashMap::new();
+
+        for srv in entries {
+            let key = (srv.agent_id.clone(), srv.name.clone());
+            self.probing_mcps.insert(key.clone());
+            let sig = format!(
+                "{}::{}",
+                srv.canonical_key(),
+                serde_json::to_string(&srv.transport).unwrap_or_default()
+            );
+            if let Some(&idx) = group_idx_by_sig.get(&sig) {
+                groups[idx].1.push(key);
+            } else {
+                let idx = groups.len();
+                group_idx_by_sig.insert(sig, idx);
+                groups.push((srv, vec![key]));
+            }
+        }
+
+        self.batch_probe_active = true;
+        self.batch_probe_total = groups.len();
+        self.batch_probe_done = 0;
+        self.batch_probe_ok = 0;
+        self.batch_probe_auth = 0;
+        self.batch_probe_fail = 0;
+
+        let settings = self.settings.clone();
+        Task::stream(iced::stream::channel(32, move |mut output| async move {
+            let sem = Arc::new(tokio::sync::Semaphore::new(5));
+            let (tx, mut rx) =
+                tokio::sync::mpsc::unbounded_channel::<(McpProbeResult, Vec<(String, String)>)>();
+
+            for (entry, mirror_keys) in groups {
+                let sem_cl = sem.clone();
+                let tx_cl = tx.clone();
+                let settings_cl = settings.clone();
+                tokio::spawn(async move {
+                    let Ok(_permit) = sem_cl.acquire_owned().await else {
+                        return;
+                    };
+                    let res = skills_manager_core::mcp::probe_mcp_server_with_settings(
+                        &entry,
+                        Some(&settings_cl),
+                    )
+                    .await;
+                    let _ = tx_cl.send((res, mirror_keys));
+                });
+            }
+            drop(tx);
+
+            while let Some((result, mirror_keys)) = rx.recv().await {
+                if output
+                    .send(Message::BatchMcpProbeItemFinished {
+                        result,
+                        mirror_keys,
+                    })
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }))
     }
 
     pub fn title(&self) -> String {
@@ -906,24 +1202,100 @@ impl SkillsManagerApp {
         UiTokens::resolve(self.settings.theme).iced_theme()
     }
 
-    pub fn sidebar_width(&self) -> f32 {
-        if self.settings.sidebar_collapsed {
-            66.0
-        } else if self.window_width < 1120.0 {
-            260.0
+    fn default_expanded_sidebar_width(&self) -> f32 {
+        if self.window_width < 1120.0 {
+            248.0
         } else if self.window_width >= 1560.0 {
-            288.0
+            280.0
         } else {
-            276.0
+            264.0
         }
     }
 
+    pub fn max_sidebar_width(&self) -> f32 {
+        (self.window_width - 520.0).clamp(220.0, 440.0)
+    }
+
+    pub fn sidebar_width(&self) -> f32 {
+        if self.settings.sidebar_collapsed {
+            66.0
+        } else {
+            self.settings
+                .sidebar_width
+                .map(|w| w as f32)
+                .unwrap_or_else(|| self.default_expanded_sidebar_width())
+                .clamp(196.0, self.max_sidebar_width())
+        }
+    }
+
+    pub fn current_sidebar_width(&self) -> f32 {
+        self.sidebar_width_anim
+            .value(self.anim_now)
+            .clamp(66.0, self.max_sidebar_width())
+    }
+
+    pub fn current_drawer_width(&self) -> f32 {
+        self.drawer_width_anim
+            .value(self.anim_now)
+            .clamp(0.0, self.drawer_width())
+    }
+
+    pub fn app_auto_check_progress(&self) -> f32 {
+        self.app_auto_check_anim.value(self.anim_now)
+    }
+
+    pub fn matrix_batch_bar_progress(&self) -> f32 {
+        self.matrix_batch_bar_anim.value(self.anim_now)
+    }
+
     pub fn has_open_drawer(&self) -> bool {
-        self.active_modal.is_none()
-            && (self.selected_skill_key.is_some()
-                || self.selected_mcp_key.is_some()
-                || self.selected_store_skill_id.is_some()
-                || self.selected_store_mcp_id.is_some())
+        !self.drawer_closing && self.has_any_drawer_selection()
+    }
+
+    fn has_any_drawer_selection(&self) -> bool {
+        self.selected_skill_key.is_some()
+            || self.selected_mcp_key.is_some()
+            || self.selected_store_skill_id.is_some()
+            || self.selected_store_mcp_id.is_some()
+    }
+
+    fn current_drawer_identity(&self) -> Option<String> {
+        if let Some((aid, path)) = &self.selected_skill_key {
+            Some(format!("skill:{aid}:{}", path.display()))
+        } else if let Some((aid, name)) = &self.selected_mcp_key {
+            Some(format!("mcp:{aid}:{name}"))
+        } else if let Some(id) = &self.selected_store_skill_id {
+            Some(format!("store-skill:{id}"))
+        } else {
+            self.selected_store_mcp_id
+                .as_ref()
+                .map(|id| format!("store-mcp:{id}"))
+        }
+    }
+
+    fn has_background_activity(&self) -> bool {
+        (self.loading && !self.initial_scan_done)
+            || self.updating_in_progress
+            || self.checking_updates
+            || self.backup_op_in_progress
+            || self.managed_op_in_progress
+            || self.batch_probe_active
+            || self.batch_delete_in_progress
+    }
+
+    fn has_auto_dismiss_banner(&self) -> bool {
+        matches!(&self.status_banner, Some((_, false))) && self.status_banner_set_at.is_some()
+    }
+
+    fn has_active_animations(&self) -> bool {
+        let now = self.anim_now;
+        self.sidebar_width_anim.is_animating(now)
+            || self.drawer_width_anim.is_animating(now)
+            || (self.active_modal.is_some() && self.modal_anim.is_animating(now))
+            || self.app_auto_check_anim.is_animating(now)
+            || self.matrix_batch_bar_anim.is_animating(now)
+            || self.has_background_activity()
+            || self.has_auto_dismiss_banner()
     }
 
     pub fn is_network_settings_dirty(&self) -> bool {
@@ -939,12 +1311,14 @@ impl SkillsManagerApp {
     }
 
     pub fn main_content_width(&self) -> f32 {
-        let drawer = if self.has_open_drawer() {
-            self.drawer_width()
+        let drawer = self.current_drawer_width();
+        let sidebar_w = self.current_sidebar_width();
+        let sash = if !self.settings.sidebar_collapsed && sidebar_w >= 155.0 {
+            6.0
         } else {
             0.0
         };
-        (self.window_width - self.sidebar_width() - drawer - 36.0).max(520.0)
+        (self.window_width - sidebar_w - sash - drawer - 36.0).max(520.0)
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -972,6 +1346,33 @@ impl SkillsManagerApp {
 
         let mut subs = vec![open_sub, close_sub, resize_sub, tray_sub];
 
+        if self.sidebar_resizing {
+            let drag_sub = event::listen_with(|evt, _status, _window_id| match evt {
+                Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                    Some(Message::SidebarResizeMove(position.x))
+                }
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                | Event::Window(window::Event::Unfocused) => Some(Message::SidebarResizeEnd),
+                _ => None,
+            });
+            subs.push(drag_sub);
+        }
+
+        if self.active_modal.is_some() || self.has_open_drawer() {
+            let esc_sub = event::listen_with(|evt, _status, _window_id| match evt {
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: Key::Named(Named::Escape),
+                    ..
+                }) => Some(Message::EscapePressed),
+                _ => None,
+            });
+            subs.push(esc_sub);
+        }
+
+        if self.has_active_animations() {
+            subs.push(window::frames().map(Message::AnimationTick));
+        }
+
         if self.watcher_enabled && !self.watch_plan.is_empty() {
             let plan = self.watch_plan.clone();
             let sub_id = (
@@ -979,6 +1380,7 @@ impl SkillsManagerApp {
                 self.active_scope.stable_id(),
                 plan.recursive_dirs.len(),
                 plan.shallow_dirs.len(),
+                plan.shallow_targets.len(),
             );
             let watch_sub = Subscription::run_with_id(
                 sub_id,
@@ -1058,7 +1460,7 @@ impl SkillsManagerApp {
         }
     }
 
-    fn load_skill_preview(&mut self, skill_dir: &PathBuf) {
+    fn load_skill_preview(&mut self, skill_dir: &Path) {
         let md_path = skill_dir.join("SKILL.md");
         let raw =
             std::fs::read_to_string(&md_path).unwrap_or_else(|_| "(无法读取 SKILL.md)".into());
@@ -1336,14 +1738,14 @@ impl SkillsManagerApp {
             })
             .collect();
 
-        self.active_modal = Some(ActiveModal::UpdateMcp(UpdateMcpModalState {
+        self.active_modal = Some(ActiveModal::UpdateMcp(Box::new(UpdateMcpModalState {
             primary_agent_name,
             primary_entry: entry,
             status,
             linked_peers,
             running: false,
             error: None,
-        }));
+        })));
     }
 
     fn dispatch_skill_store_query(&mut self, force_refresh: bool) -> Task<Message> {
@@ -1406,7 +1808,7 @@ impl SkillsManagerApp {
         job: &PendingCopyJob,
         target_agent: &skills_manager_core::AgentProfile,
         installed_dir_name: &str,
-        target_path: &PathBuf,
+        target_path: &Path,
     ) {
         let scanned_hash = skills_manager_core::skills::compute_skill_scan_hash(target_path);
 
@@ -1539,19 +1941,134 @@ impl SkillsManagerApp {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if let Message::AnimationTick(now) = message {
+            self.anim_now = now;
+            if self.drawer_closing
+                && !self.drawer_width_anim.is_animating(now)
+                && self.drawer_width_anim.value(now) <= 1.0
+            {
+                self.selected_skill_key = None;
+                self.selected_mcp_key = None;
+                self.selected_store_skill_id = None;
+                self.selected_store_mcp_id = None;
+                self.preview_items.clear();
+                self.drawer_closing = false;
+            }
+            if matches!(&self.status_banner, Some((_, false)))
+                && self
+                    .status_banner_set_at
+                    .is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_millis(4500))
+            {
+                self.status_banner = None;
+                self.status_banner_set_at = None;
+            }
+            return Task::none();
+        }
+
+        let is_window_resize = matches!(message, Message::WindowResized(..));
+        let prev_has_modal = self.active_modal.is_some();
+        let prev_drawer_id = self.current_drawer_identity();
+        let prev_banner = self.status_banner.clone();
+
+        let task = self.update_inner(message);
+
+        let now = Instant::now();
+        self.anim_now = now;
+
+        // 1. 状态提示条变更（成功消息 4.5 秒后平滑倒计时自动收起，错误消息保持常驻）
+        if self.status_banner != prev_banner {
+            self.status_banner_set_at = self.status_banner.as_ref().map(|_| now);
+        }
+
+        // 2. 弹窗遮罩淡入动画（170ms）
+        if !prev_has_modal && self.active_modal.is_some() {
+            self.modal_anim.set_immediate(0.0, now);
+            self.modal_anim
+                .set_target(1.0, now, Duration::from_millis(170));
+        }
+
+        // 3. 侧边栏折叠/展开与宽度重置过渡动画（手动拖拽实时跟手无延迟）
+        let target_sidebar_w = self.sidebar_width();
+        if self.sidebar_resizing || is_window_resize {
+            self.sidebar_width_anim.set_immediate(target_sidebar_w, now);
+        } else if (self.sidebar_width_anim.target() - target_sidebar_w).abs() > 0.5 {
+            self.sidebar_width_anim
+                .set_target(target_sidebar_w, now, Duration::from_millis(220));
+        }
+
+        // 4. 右侧详情抽屉滑入 / 滑出过渡动画（180~200ms）
+        let curr_drawer_id = self.current_drawer_identity();
+        if curr_drawer_id.is_none() || curr_drawer_id != prev_drawer_id {
+            self.drawer_closing = false;
+        }
+        let drawer_open = !self.drawer_closing && curr_drawer_id.is_some();
+        let target_drawer_w = if drawer_open { self.drawer_width() } else { 0.0 };
+        if is_window_resize && drawer_open {
+            self.drawer_width_anim.set_immediate(target_drawer_w, now);
+        } else if (self.drawer_width_anim.target() - target_drawer_w).abs() > 0.5 {
+            if drawer_open {
+                self.drawer_width_anim
+                    .set_target(target_drawer_w, now, Duration::from_millis(200));
+            } else if self.drawer_closing {
+                self.drawer_width_anim
+                    .set_target(0.0, now, Duration::from_millis(180));
+            } else {
+                self.drawer_width_anim.set_immediate(0.0, now);
+            }
+        }
+
+        // 5. 设置页自动更新胶囊开关平滑过渡（180ms）
+        let target_auto_check = if self.settings.app_auto_check_updates {
+            1.0
+        } else {
+            0.0
+        };
+        if (self.app_auto_check_anim.target() - target_auto_check).abs() > 0.01 {
+            self.app_auto_check_anim
+                .set_target(target_auto_check, now, Duration::from_millis(180));
+        }
+
+        // 6. Matrix 批量操作条平滑展开过渡（170ms）
+        let matrix_has_sel = match self.matrix_tab {
+            MatrixTab::Skills => !self.matrix_selected_skills.is_empty(),
+            MatrixTab::Mcp => !self.matrix_selected_mcps.is_empty(),
+        };
+        let target_batch_bar = if matrix_has_sel { 1.0 } else { 0.0 };
+        if (self.matrix_batch_bar_anim.target() - target_batch_bar).abs() > 0.01 {
+            self.matrix_batch_bar_anim
+                .set_target(target_batch_bar, now, Duration::from_millis(170));
+        }
+
+        task
+    }
+
+    fn update_inner(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::AnimationTick(_) => Task::none(),
+            Message::EscapePressed => {
+                if self.active_modal.is_some() {
+                    let can_dismiss = !self.managed_op_in_progress
+                        && !self.batch_delete_in_progress
+                        && !matches!(&self.active_modal, Some(ActiveModal::Conflict(_)));
+                    if can_dismiss {
+                        self.active_modal = None;
+                    }
+                } else if self.has_open_drawer() {
+                    self.drawer_closing = true;
+                }
+                Task::none()
+            }
             Message::WorkspaceScanned(snap) => {
                 self.loading = false;
+                self.initial_scan_done = true;
                 self.skill_diffs = CoreEngine::skill_diff_map(&snap.skills);
                 let new_plan = WatchPlan::for_agents(&self.engine.paths, &snap.agents);
-                if new_plan.recursive_dirs != self.watch_plan.recursive_dirs
-                    || new_plan.shallow_dirs != self.watch_plan.shallow_dirs
-                {
+                if new_plan != self.watch_plan {
                     self.watch_plan = new_plan;
                     self.watch_generation = self.watch_generation.wrapping_add(1);
                 }
                 self.snapshot = snap;
-                self.backups = self.engine.list_backups().unwrap_or_default();
+                self.backups = self.engine.list_manual_backups().unwrap_or_default();
                 self.storage_stats = self.engine.storage_stats();
                 self.sources_registry = self.engine.load_sources().unwrap_or_default();
                 if let MainNav::Agent(aid) = &self.nav {
@@ -1559,14 +2076,23 @@ impl SkillsManagerApp {
                         self.nav = MainNav::Matrix;
                         self.selected_skill_key = None;
                         self.selected_mcp_key = None;
-                        self.batch_selected_paths.clear();
+                        self.batch_selected_keys.clear();
                     }
                 }
+                let live_skill_pairs: HashSet<(String, PathBuf)> = self
+                    .snapshot
+                    .skills
+                    .iter()
+                    .map(|sk| (sk.agent_id.clone(), sk.path.clone()))
+                    .collect();
+                self.batch_selected_keys
+                    .retain(|k| live_skill_pairs.contains(k));
                 if let Some((aid, path)) = &self.selected_skill_key {
                     let exists = self
                         .snapshot
                         .skills
                         .iter()
+                        .chain(self.snapshot.hub_only_skills.iter())
                         .any(|sk| &sk.agent_id == aid && &sk.path == path);
                     if !exists {
                         self.selected_skill_key = None;
@@ -1581,20 +2107,56 @@ impl SkillsManagerApp {
                         .snapshot
                         .mcp_servers
                         .iter()
+                        .chain(self.snapshot.hub_only_mcps.iter())
                         .any(|m| &m.agent_id == aid && &m.name == name);
                     if !exists {
                         self.selected_mcp_key = None;
                     }
                 }
-                // 首次启动时按冷却策略后台静默检查更新（不阻塞界面）
+                let live_skill_keys: HashSet<String> = self
+                    .snapshot
+                    .skills
+                    .iter()
+                    .chain(self.snapshot.hub_only_skills.iter())
+                    .map(|sk| sk.canonical_key())
+                    .collect();
+                self.matrix_selected_skills
+                    .retain(|k| live_skill_keys.contains(k));
+                let live_mcp_keys: HashSet<String> = self
+                    .snapshot
+                    .mcp_servers
+                    .iter()
+                    .chain(self.snapshot.hub_only_mcps.iter())
+                    .map(|m| m.canonical_key())
+                    .collect();
+                self.matrix_selected_mcps
+                    .retain(|k| live_mcp_keys.contains(k));
+                let mut follow_tasks: Vec<Task<Message>> = Vec::new();
+                // 首次启动时按冷却策略后台静默检查 Skills/MCP 更新（不阻塞界面）
                 if !self.auto_check_dispatched
                     && (!self.snapshot.skills.is_empty() || !self.snapshot.mcp_servers.is_empty())
                     && self.engine.should_run_auto_check(&self.settings)
                 {
                     self.auto_check_dispatched = true;
-                    return self.dispatch_update_check(true);
+                    follow_tasks.push(self.dispatch_update_check(true));
                 }
-                Task::none()
+                // 首次启动时按应用更新设置静默检查应用新版本（12 小时冷却）
+                if !self.auto_app_update_dispatched && self.settings.app_auto_check_updates {
+                    let due = self
+                        .settings
+                        .app_last_update_check
+                        .map(|ts| chrono::Utc::now() - ts >= chrono::Duration::hours(12))
+                        .unwrap_or(true);
+                    self.auto_app_update_dispatched = true;
+                    if due {
+                        follow_tasks.push(self.dispatch_app_update_check());
+                    }
+                }
+                if follow_tasks.is_empty() {
+                    Task::none()
+                } else {
+                    Task::batch(follow_tasks)
+                }
             }
             Message::Refresh => {
                 self.status_banner = None;
@@ -1610,7 +2172,7 @@ impl SkillsManagerApp {
                 self.pending_copy_queue.clear();
                 self.selected_skill_key = None;
                 self.selected_mcp_key = None;
-                self.batch_selected_paths.clear();
+                self.batch_selected_keys.clear();
                 self.preview_items.clear();
                 self.update_report = WorkspaceUpdateReport::default();
                 self.trigger_rescan()
@@ -1632,7 +2194,7 @@ impl SkillsManagerApp {
                 }
                 self.active_scope = Scope::Project(path);
                 self.selected_skill_key = None;
-                self.batch_selected_paths.clear();
+                self.batch_selected_keys.clear();
                 self.trigger_rescan()
             }
             Message::ProjectFolderPicked(None) => Task::none(),
@@ -1654,7 +2216,7 @@ impl SkillsManagerApp {
                 self.selected_mcp_key = None;
                 self.selected_store_skill_id = None;
                 self.selected_store_mcp_id = None;
-                self.batch_selected_paths.clear();
+                self.batch_selected_keys.clear();
                 self.preview_items.clear();
                 match nav {
                     MainNav::SkillStore if !self.skill_store_loaded => {
@@ -1664,7 +2226,7 @@ impl SkillsManagerApp {
                         self.dispatch_mcp_store_query(None, false, false)
                     }
                     MainNav::Settings => {
-                        self.backups = self.engine.list_backups().unwrap_or_default();
+                        self.backups = self.engine.list_manual_backups().unwrap_or_default();
                         self.storage_stats = self.engine.storage_stats();
                         self.settings_github_token =
                             self.settings.github_token.clone().unwrap_or_default();
@@ -1682,7 +2244,7 @@ impl SkillsManagerApp {
                 self.agent_tab = tab;
                 self.selected_skill_key = None;
                 self.selected_mcp_key = None;
-                self.batch_selected_paths.clear();
+                self.batch_selected_keys.clear();
                 self.preview_items.clear();
                 Task::none()
             }
@@ -1705,11 +2267,16 @@ impl SkillsManagerApp {
                 Task::none()
             }
             Message::CloseDetail => {
-                self.selected_skill_key = None;
-                self.selected_mcp_key = None;
-                self.selected_store_skill_id = None;
-                self.selected_store_mcp_id = None;
-                self.preview_items.clear();
+                if self.has_any_drawer_selection() {
+                    self.drawer_closing = true;
+                } else {
+                    self.selected_skill_key = None;
+                    self.selected_mcp_key = None;
+                    self.selected_store_skill_id = None;
+                    self.selected_store_mcp_id = None;
+                    self.preview_items.clear();
+                    self.drawer_closing = false;
+                }
                 Task::none()
             }
             Message::OpenPath(path) => {
@@ -1737,15 +2304,52 @@ impl SkillsManagerApp {
                 };
                 match self.engine.toggle_skill(&skill, target_enabled) {
                     Ok(new_path) => {
+                        let was_managed = skill.origin.is_managed();
+                        let new_link_kind = if was_managed && target_enabled {
+                            skills_manager_core::safety::detect_link_kind(&new_path)
+                        } else {
+                            None
+                        };
+                        // 原地实时更新当前条目状态与路径，无需全页刷新与滚动回顶
+                        if let Some(entry) = self
+                            .snapshot
+                            .skills
+                            .iter_mut()
+                            .find(|sk| sk.agent_id == agent_id && sk.path == path)
+                        {
+                            entry.enabled = target_enabled;
+                            entry.path = new_path.clone();
+                            if let SkillOrigin::Managed { link_kind, .. } = &mut entry.origin {
+                                *link_kind = new_link_kind;
+                            }
+                        }
+                        if self
+                            .batch_selected_keys
+                            .remove(&(agent_id.clone(), path.clone()))
+                        {
+                            self.batch_selected_keys
+                                .insert((agent_id.clone(), new_path.clone()));
+                        }
                         if let Some((sel_aid, sel_path)) = &self.selected_skill_key {
                             if sel_aid == &agent_id && sel_path == &path {
                                 self.selected_skill_key = Some((agent_id.clone(), new_path));
                             }
                         }
-                        let verb = if target_enabled { "已启用" } else { "已禁用（已移入隔离仓）" };
+                        self.skill_diffs = CoreEngine::skill_diff_map(&self.snapshot.skills);
+                        self.last_internal_write = Some(Instant::now());
+                        let verb = match (was_managed, target_enabled) {
+                            (true, true) => "已启用（已创建软链接）",
+                            (true, false) => "已禁用（已移除软链接，中心仓保留）",
+                            (false, true) => "已启用",
+                            (false, false) => "已禁用（已移入隔离仓）",
+                        };
                         self.status_banner =
                             Some((format!("{}: {}", verb, skill.display_name), false));
-                        self.trigger_rescan()
+                        if was_managed {
+                            self.trigger_quiet_rescan()
+                        } else {
+                            Task::none()
+                        }
                     }
                     Err(e) => {
                         self.status_banner = Some((e.to_string(), true));
@@ -1753,27 +2357,28 @@ impl SkillsManagerApp {
                     }
                 }
             }
-            Message::ToggleSkillBatchSelect(path) => {
-                if !self.batch_selected_paths.remove(&path) {
-                    self.batch_selected_paths.insert(path);
+            Message::ToggleSkillBatchSelect(agent_id, path) => {
+                let key = (agent_id, path);
+                if !self.batch_selected_keys.remove(&key) {
+                    self.batch_selected_keys.insert(key);
                 }
                 Task::none()
             }
             Message::SelectAllVisibleSkills => {
                 if let MainNav::Agent(aid) = &self.nav {
-                    let paths: Vec<PathBuf> = self
+                    let keys: Vec<(String, PathBuf)> = self
                         .visible_skills_for_agent(aid)
                         .into_iter()
-                        .map(|sk| sk.path.clone())
+                        .map(|sk| (sk.agent_id.clone(), sk.path.clone()))
                         .collect();
-                    for p in paths {
-                        self.batch_selected_paths.insert(p);
+                    for k in keys {
+                        self.batch_selected_keys.insert(k);
                     }
                 }
                 Task::none()
             }
             Message::ClearSkillBatchSelect => {
-                self.batch_selected_paths.clear();
+                self.batch_selected_keys.clear();
                 Task::none()
             }
             Message::OpenCopyModalForSkill(skill) => {
@@ -1785,11 +2390,20 @@ impl SkillsManagerApp {
                 Task::none()
             }
             Message::OpenBatchCopyModal => {
+                let active_aid = match &self.nav {
+                    MainNav::Agent(aid) => Some(aid.as_str()),
+                    _ => None,
+                };
                 let sources: Vec<SkillEntry> = self
                     .snapshot
                     .skills
                     .iter()
-                    .filter(|sk| self.batch_selected_paths.contains(&sk.path))
+                    .filter(|sk| {
+                        active_aid.is_none_or(|aid| sk.agent_id == aid)
+                            && self
+                                .batch_selected_keys
+                                .contains(&(sk.agent_id.clone(), sk.path.clone()))
+                    })
                     .cloned()
                     .collect();
                 if sources.is_empty() {
@@ -1864,7 +2478,7 @@ impl SkillsManagerApp {
                         });
                     }
                 }
-                self.batch_selected_paths.clear();
+                self.batch_selected_keys.clear();
                 self.drain_copy_queue(None)
             }
             Message::MatrixQuickInstall {
@@ -1914,8 +2528,11 @@ impl SkillsManagerApp {
                 };
                 match self.engine.delete_skill(&modal.skill, permanent) {
                     Ok(()) => {
-                        self.batch_selected_paths.remove(&modal.skill.path);
-                        let msg = if matches!(modal.skill.origin, SkillOrigin::Symlink { .. }) {
+                        self.batch_selected_keys
+                            .remove(&(modal.skill.agent_id.clone(), modal.skill.path.clone()));
+                        let msg = if modal.skill.origin.is_managed() {
+                            format!("已取消 {} 的托管关联（中心仓保留）", modal.skill.display_name)
+                        } else if matches!(modal.skill.origin, SkillOrigin::Symlink { .. }) {
                             format!("已移除符号链接: {}", modal.skill.display_name)
                         } else if permanent {
                             format!("已彻底删除: {}", modal.skill.display_name)
@@ -1930,6 +2547,104 @@ impl SkillsManagerApp {
                         Task::none()
                     }
                 }
+            }
+            Message::OpenBatchDeleteModal => {
+                let active_aid = match &self.nav {
+                    MainNav::Agent(aid) => Some(aid.as_str()),
+                    _ => None,
+                };
+                let skills: Vec<SkillEntry> = self
+                    .snapshot
+                    .skills
+                    .iter()
+                    .filter(|sk| {
+                        active_aid.is_none_or(|aid| sk.agent_id == aid)
+                            && self
+                                .batch_selected_keys
+                                .contains(&(sk.agent_id.clone(), sk.path.clone()))
+                            && !sk.origin.is_read_only()
+                    })
+                    .cloned()
+                    .collect();
+                if skills.is_empty() {
+                    return Task::none();
+                }
+                self.active_modal = Some(ActiveModal::BatchDeleteSkills(BatchDeleteModalState {
+                    skills,
+                }));
+                Task::none()
+            }
+            Message::ConfirmBatchDeleteSkills { permanent } => {
+                if self.batch_delete_in_progress {
+                    return Task::none();
+                }
+                let Some(ActiveModal::BatchDeleteSkills(modal)) = self.active_modal.take() else {
+                    return Task::none();
+                };
+                self.batch_delete_in_progress = true;
+                let engine = self.engine.clone();
+                let skills = modal.skills;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let mut deleted = 0usize;
+                            let mut removed_keys = Vec::new();
+                            let mut errors = Vec::new();
+                            for sk in skills {
+                                match engine.delete_skill(&sk, permanent) {
+                                    Ok(()) => {
+                                        deleted += 1;
+                                        removed_keys.push((sk.agent_id, sk.path));
+                                    }
+                                    Err(e) => {
+                                        errors.push(format!("{}: {e}", sk.display_name));
+                                    }
+                                }
+                            }
+                            (deleted, removed_keys, errors)
+                        })
+                        .await
+                        .unwrap_or_else(|e| (0, Vec::new(), vec![format!("批量删除任务中断: {e}")]))
+                    },
+                    move |(deleted, removed_keys, errors)| Message::BatchDeleteSkillsFinished {
+                        deleted,
+                        removed_keys,
+                        errors,
+                        permanent,
+                    },
+                )
+            }
+            Message::BatchDeleteSkillsFinished {
+                deleted,
+                removed_keys,
+                errors,
+                permanent,
+            } => {
+                self.batch_delete_in_progress = false;
+                for k in &removed_keys {
+                    self.batch_selected_keys.remove(k);
+                    if self.selected_skill_key.as_ref() == Some(k) {
+                        self.selected_skill_key = None;
+                        self.preview_items.clear();
+                    }
+                }
+                let mut parts = Vec::new();
+                if deleted > 0 {
+                    let msg = match (self.settings.language, permanent) {
+                        (Language::ZhCn, true) => format!("已彻底删除 {deleted} 个 Skills"),
+                        (Language::ZhCn, false) => format!("已移入系统回收站 {deleted} 个 Skills"),
+                        (Language::EnUs, true) => format!("Permanently deleted {deleted} skill(s)"),
+                        (Language::EnUs, false) => format!("Moved {deleted} skill(s) to Trash"),
+                    };
+                    parts.push(msg);
+                }
+                if !errors.is_empty() {
+                    parts.push(format!("失败 {}: {}", errors.len(), errors[0]));
+                }
+                if !parts.is_empty() {
+                    self.status_banner = Some((parts.join(" · "), !errors.is_empty()));
+                }
+                self.trigger_rescan()
             }
             // === 安装 / 新建 Skill ===
             Message::OpenInstallModal => {
@@ -1954,10 +2669,13 @@ impl SkillsManagerApp {
                         defaults.insert(first.id.clone());
                     }
                 }
+                self.modal_fetch_seq = self.modal_fetch_seq.wrapping_add(1);
+                let seq = self.modal_fetch_seq;
                 self.active_modal = Some(ActiveModal::InstallSkill(InstallModalState {
                     tab: InstallTab::Local,
                     git_url: String::new(),
                     fetching: false,
+                    fetch_seq: seq,
                     staged_bundle: None,
                     selected_candidate_indices: HashSet::new(),
                     target_agent_ids: defaults,
@@ -1996,14 +2714,23 @@ impl SkillsManagerApp {
                 },
                 Message::InstallLocalPicked,
             ),
-            Message::InstallLocalPicked(Some(path)) => Task::perform(
-                async move {
-                    skills_manager_core::skills::inspect_local_source(&path)
-                        .map(Arc::new)
-                        .map_err(|e| e.to_string())
-                },
-                Message::InstallBundleReady,
-            ),
+            Message::InstallLocalPicked(Some(path)) => {
+                self.modal_fetch_seq = self.modal_fetch_seq.wrapping_add(1);
+                let seq = self.modal_fetch_seq;
+                if let Some(ActiveModal::InstallSkill(m)) = &mut self.active_modal {
+                    m.fetch_seq = seq;
+                    m.fetching = true;
+                    m.error = None;
+                }
+                Task::perform(
+                    async move {
+                        skills_manager_core::skills::inspect_local_source(&path)
+                            .map(Arc::new)
+                            .map_err(|e| e.to_string())
+                    },
+                    move |res| Message::InstallBundleReady(seq, res),
+                )
+            }
             Message::InstallLocalPicked(None) => Task::none(),
             Message::InstallGitUrlChanged(url) => {
                 if let Some(ActiveModal::InstallSkill(m)) = &mut self.active_modal {
@@ -2013,9 +2740,12 @@ impl SkillsManagerApp {
                 Task::none()
             }
             Message::InstallFetchGit => {
+                self.modal_fetch_seq = self.modal_fetch_seq.wrapping_add(1);
+                let seq = self.modal_fetch_seq;
                 let url = match &mut self.active_modal {
                     Some(ActiveModal::InstallSkill(m)) => {
                         m.fetching = true;
+                        m.fetch_seq = seq;
                         m.error = None;
                         m.git_url.clone()
                     }
@@ -2029,11 +2759,14 @@ impl SkillsManagerApp {
                             .map(Arc::new)
                             .map_err(|e| e.to_string())
                     },
-                    Message::InstallBundleReady,
+                    move |res| Message::InstallBundleReady(seq, res),
                 )
             }
-            Message::InstallBundleReady(res) => {
+            Message::InstallBundleReady(seq, res) => {
                 if let Some(ActiveModal::InstallSkill(m)) = &mut self.active_modal {
+                    if m.fetch_seq != seq {
+                        return Task::none();
+                    }
                     m.fetching = false;
                     match res {
                         Ok(bundle) => {
@@ -2173,7 +2906,8 @@ impl SkillsManagerApp {
                 let mut first_err: Option<String> = None;
                 for aid in &modal.target_agent_ids {
                     if let Some(agent) = self.snapshot.agents.iter().find(|a| &a.id == aid) {
-                        match self.engine.create_skill_template(
+                        match self.engine.create_skill_template_in_scope(
+                            &self.active_scope,
                             agent,
                             &modal.tpl_dir_name,
                             &modal.tpl_display_name,
@@ -2388,9 +3122,28 @@ impl SkillsManagerApp {
                     target_enabled,
                 ) {
                     Ok(()) => {
-                        let verb = if target_enabled { "已启用 MCP" } else { "已禁用 MCP" };
+                        let mut is_managed = false;
+                        if let Some(srv) = self
+                            .snapshot
+                            .mcp_servers
+                            .iter_mut()
+                            .find(|m| m.agent_id == agent_id && m.name == server_name)
+                        {
+                            is_managed = srv.managed;
+                            srv.enabled = target_enabled;
+                            srv.disabled_via_stash = !target_enabled
+                                && !srv.managed
+                                && agent.mcp_toggle == McpToggleCapability::ManagedStash;
+                        }
+                        self.last_internal_write = Some(Instant::now());
+                        let verb = match (is_managed, target_enabled) {
+                            (true, true) => "已启用托管 MCP（已同步配置）",
+                            (true, false) => "已禁用托管 MCP（已从配置移除，中心仓保留）",
+                            (false, true) => "已启用 MCP",
+                            (false, false) => "已禁用 MCP",
+                        };
                         self.status_banner = Some((format!("{verb}: {server_name}"), false));
-                        self.trigger_rescan()
+                        self.trigger_quiet_rescan()
                     }
                     Err(e) => {
                         self.status_banner = Some((e.to_string(), true));
@@ -2419,7 +3172,7 @@ impl SkillsManagerApp {
                 ) {
                     Ok(()) => {
                         self.status_banner =
-                            Some((format!("已删除 MCP（已自动备份原配置）: {server_name}"), false));
+                            Some((format!("已删除 MCP: {server_name}"), false));
                         self.trigger_rescan()
                     }
                     Err(e) => {
@@ -2433,8 +3186,15 @@ impl SkillsManagerApp {
                 self.probing_mcps.insert(key.clone());
                 self.selected_mcp_key = Some(key);
                 self.selected_skill_key = None;
+                let settings = self.settings.clone();
                 Task::perform(
-                    async move { skills_manager_core::mcp::probe_mcp_server(&entry).await },
+                    async move {
+                        skills_manager_core::mcp::probe_mcp_server_with_settings(
+                            &entry,
+                            Some(&settings),
+                        )
+                        .await
+                    },
                     Message::McpProbeFinished,
                 )
             }
@@ -2458,18 +3218,115 @@ impl SkillsManagerApp {
                     )
                 };
                 let is_err = !result.ok && !result.auth_required;
+                // 若多个 Agent 共享同配置 MCP（如中心托管模式），镜像同步探活结果至全部同源条目
+                let probed_transport = self
+                    .snapshot
+                    .mcp_servers
+                    .iter()
+                    .chain(self.snapshot.hub_only_mcps.iter())
+                    .find(|m| m.agent_id == result.agent_id && m.name == result.server_name)
+                    .map(|m| m.transport.clone());
+                if let Some(tr) = probed_transport {
+                    let target_ckey = result.server_name.to_ascii_lowercase();
+                    for peer in self
+                        .snapshot
+                        .mcp_servers
+                        .iter()
+                        .chain(self.snapshot.hub_only_mcps.iter())
+                    {
+                        if peer.canonical_key() == target_ckey && peer.transport == tr {
+                            let pk = (peer.agent_id.clone(), peer.name.clone());
+                            self.probing_mcps.remove(&pk);
+                            let mut mirrored = result.clone();
+                            mirrored.agent_id = peer.agent_id.clone();
+                            mirrored.server_name = peer.name.clone();
+                            self.probe_results.insert(pk, mirrored);
+                        }
+                    }
+                }
                 self.probe_results.insert(key, result);
                 self.status_banner = Some((msg, is_err));
                 Task::none()
             }
+            Message::ProbeAllAgentMcps(agent_id) => {
+                let query = self.search_query.trim().to_ascii_lowercase();
+                let entries: Vec<McpServerEntry> = self
+                    .snapshot
+                    .mcp_servers
+                    .iter()
+                    .filter(|m| m.agent_id == agent_id)
+                    .filter(|m| {
+                        query.is_empty()
+                            || m.name.to_ascii_lowercase().contains(&query)
+                            || m.transport.summary().to_ascii_lowercase().contains(&query)
+                    })
+                    .cloned()
+                    .collect();
+                self.start_batch_mcp_probe(entries)
+            }
+            Message::ProbeAllMatrixMcps => {
+                let query = self.search_query.trim().to_ascii_lowercase();
+                let entries: Vec<McpServerEntry> = self
+                    .snapshot
+                    .mcp_servers
+                    .iter()
+                    .chain(self.snapshot.hub_only_mcps.iter())
+                    .filter(|m| {
+                        query.is_empty()
+                            || m.name.to_ascii_lowercase().contains(&query)
+                            || m.transport.summary().to_ascii_lowercase().contains(&query)
+                    })
+                    .cloned()
+                    .collect();
+                self.start_batch_mcp_probe(entries)
+            }
+            Message::BatchMcpProbeItemFinished {
+                result,
+                mirror_keys,
+            } => {
+                for (aid, name) in mirror_keys {
+                    let k = (aid.clone(), name.clone());
+                    self.probing_mcps.remove(&k);
+                    let mut cloned = result.clone();
+                    cloned.agent_id = aid;
+                    cloned.server_name = name;
+                    self.probe_results.insert(k, cloned);
+                }
+                self.batch_probe_done = self.batch_probe_done.saturating_add(1);
+                if result.ok {
+                    self.batch_probe_ok += 1;
+                } else if result.auth_required {
+                    self.batch_probe_auth += 1;
+                } else {
+                    self.batch_probe_fail += 1;
+                }
+                if self.batch_probe_done >= self.batch_probe_total {
+                    self.batch_probe_active = false;
+                    let summary = match self.settings.language {
+                        Language::ZhCn => format!(
+                            "MCP 一键探活完成：正常 {} · 需鉴权 {} · 失败 {}",
+                            self.batch_probe_ok, self.batch_probe_auth, self.batch_probe_fail
+                        ),
+                        Language::EnUs => format!(
+                            "MCP Probe All complete: {} OK · {} Auth Required · {} Failed",
+                            self.batch_probe_ok, self.batch_probe_auth, self.batch_probe_fail
+                        ),
+                    };
+                    self.status_banner = Some((summary, self.batch_probe_fail > 0));
+                }
+                Task::none()
+            }
             Message::OpenMcpAddModal(agent_id) => {
-                self.active_modal = Some(ActiveModal::McpEditor(McpEditorModalState {
+                let is_managed = matches!(self.active_scope, Scope::Global)
+                    && self.snapshot.managed.enabled;
+                self.active_modal = Some(ActiveModal::McpEditor(Box::new(McpEditorModalState {
                     agent_id,
                     editing_existing: false,
                     original_name: None,
                     existing_extra: BTreeMap::new(),
                     existing_enabled: true,
                     existing_stashed: false,
+                    is_managed,
                     tab: McpEditorTab::Form,
                     name: String::new(),
                     transport_kind: McpTransportKind::Stdio,
@@ -2480,7 +3337,7 @@ impl SkillsManagerApp {
                     kv_editor: text_editor::Content::new(),
                     snippet_editor: text_editor::Content::new(),
                     error: None,
-                }));
+                })));
                 Task::none()
             }
             Message::OpenMcpEditModal(entry) => {
@@ -2499,7 +3356,7 @@ impl SkillsManagerApp {
                         (
                             McpTransportKind::Stdio,
                             command.clone(),
-                            args.join(" "),
+                            format_args_for_input(args),
                             cwd.clone().unwrap_or_default(),
                             String::new(),
                             kv,
@@ -2536,13 +3393,16 @@ impl SkillsManagerApp {
                         )
                     }
                 };
-                self.active_modal = Some(ActiveModal::McpEditor(McpEditorModalState {
+                self.active_modal = Some(ActiveModal::McpEditor(Box::new(McpEditorModalState {
                     agent_id: entry.agent_id.clone(),
                     editing_existing: true,
                     original_name: Some(entry.name.clone()),
                     existing_extra: entry.extra_fields,
                     existing_enabled: entry.enabled,
                     existing_stashed: entry.disabled_via_stash,
+                    is_managed: entry.managed
+                        || (matches!(self.active_scope, Scope::Global)
+                            && self.snapshot.managed.enabled),
                     tab: McpEditorTab::Form,
                     name: entry.name,
                     transport_kind,
@@ -2553,7 +3413,7 @@ impl SkillsManagerApp {
                     kv_editor: text_editor::Content::with_text(&kv_lines),
                     snippet_editor: text_editor::Content::new(),
                     error: None,
-                }));
+                })));
                 Task::none()
             }
             Message::McpEditorTabChanged(tab) => {
@@ -2632,11 +3492,7 @@ impl SkillsManagerApp {
                             m.error = Some("stdio 模式必须填写启动命令".to_string());
                             return Task::none();
                         }
-                        let args: Vec<String> = m
-                            .args
-                            .split_whitespace()
-                            .map(|s| s.to_string())
-                            .collect();
+                        let args = parse_args_from_input(&m.args);
                         let cwd = (!m.cwd.trim().is_empty()).then(|| m.cwd.trim().to_string());
                         McpTransport::Stdio {
                             command: m.command.trim().to_string(),
@@ -2678,17 +3534,8 @@ impl SkillsManagerApp {
                     return Task::none();
                 };
 
-                // 若改名，先删除旧名条目
-                if let Some(old_name) = &m.original_name {
-                    if old_name != &name {
-                        let _ = self.engine.delete_mcp_server(
-                            &self.settings,
-                            &agent,
-                            &self.active_scope,
-                            old_name,
-                        );
-                    }
-                }
+                let original_name = m.original_name.clone();
+                let is_managed_edit = m.is_managed;
 
                 let entry = McpServerEntry {
                     name: name.clone(),
@@ -2697,15 +3544,29 @@ impl SkillsManagerApp {
                     transport,
                     enabled: m.existing_enabled,
                     disabled_via_stash: m.existing_stashed,
+                    managed: m.is_managed,
                     extra_fields: m.existing_extra.clone(),
                     config_path: agent.mcp_config_path.clone().unwrap_or_default(),
                 };
 
+                // 先原子写入新条目，确认保存成功后再删除旧名条目，避免写入失败导致旧配置丢失
                 match self
                     .engine
                     .upsert_mcp_server(&self.settings, &agent, &self.active_scope, entry)
                 {
                     Ok(()) => {
+                        if let Some(old_name) = &original_name {
+                            let same_canonical =
+                                is_managed_edit && old_name.eq_ignore_ascii_case(&name);
+                            if old_name != &name && !same_canonical {
+                                let _ = self.engine.delete_mcp_server(
+                                    &self.settings,
+                                    &agent,
+                                    &self.active_scope,
+                                    old_name,
+                                );
+                            }
+                        }
                         self.active_modal = None;
                         self.status_banner = Some((format!("已保存 MCP 服务: {name}"), false));
                         self.trigger_rescan()
@@ -2749,6 +3610,8 @@ impl SkillsManagerApp {
                         transport,
                         enabled: true,
                         disabled_via_stash: false,
+                        managed: matches!(self.active_scope, Scope::Global)
+                            && self.snapshot.managed.enabled,
                         extra_fields: extra,
                         config_path: agent.mcp_config_path.clone().unwrap_or_default(),
                     };
@@ -2908,9 +3771,9 @@ impl SkillsManagerApp {
                     }
                 }
             }
-            // === 快照回滚、存储清理与文件监听 ===
+            // === 手动备份恢复、存储清理与文件监听 ===
             Message::ReloadBackups => {
-                self.backups = self.engine.list_backups().unwrap_or_default();
+                self.backups = self.engine.list_manual_backups().unwrap_or_default();
                 self.storage_stats = self.engine.storage_stats();
                 self.confirm_clear_backups = false;
                 Task::none()
@@ -2937,21 +3800,13 @@ impl SkillsManagerApp {
             Message::BackupEntryRestored(res) => {
                 self.backup_op_in_progress = false;
                 self.last_internal_write = Some(Instant::now());
-                self.backups = self.engine.list_backups().unwrap_or_default();
+                self.backups = self.engine.list_manual_backups().unwrap_or_default();
                 self.storage_stats = self.engine.storage_stats();
                 match res {
                     Ok(entry) => {
                         let msg = match self.settings.language {
-                            Language::ZhCn => format!(
-                                "已恢复快照「{}」至 {}",
-                                entry.description,
-                                entry.original_path.display()
-                            ),
-                            Language::EnUs => format!(
-                                "Restored snapshot '{}' to {}",
-                                entry.description,
-                                entry.original_path.display()
-                            ),
+                            Language::ZhCn => format!("已恢复备份「{}」", entry.description),
+                            Language::EnUs => format!("Restored backup '{}'", entry.description),
                         };
                         self.status_banner = Some((msg, false));
                         self.trigger_quiet_rescan()
@@ -2961,11 +3816,6 @@ impl SkillsManagerApp {
                         Task::none()
                     }
                 }
-            }
-            Message::SettingsToggleAutoBackup => {
-                self.settings.auto_backup = !self.settings.auto_backup;
-                self.persist_settings();
-                Task::none()
             }
             Message::CreateManualBackupSnapshot => {
                 if self.backup_op_in_progress {
@@ -3036,7 +3886,7 @@ impl SkillsManagerApp {
             Message::ExportBackupZipPicked(None) => Task::none(),
             Message::ManualBackupFinished(res) => {
                 self.backup_op_in_progress = false;
-                self.backups = self.engine.list_backups().unwrap_or_default();
+                self.backups = self.engine.list_manual_backups().unwrap_or_default();
                 self.storage_stats = self.engine.storage_stats();
                 match res {
                     Ok(summary) => {
@@ -3102,7 +3952,7 @@ impl SkillsManagerApp {
             Message::ManualRestoreFinished(res) => {
                 self.backup_op_in_progress = false;
                 self.last_internal_write = Some(Instant::now());
-                self.backups = self.engine.list_backups().unwrap_or_default();
+                self.backups = self.engine.list_manual_backups().unwrap_or_default();
                 self.storage_stats = self.engine.storage_stats();
                 self.sources_registry = self.engine.load_sources().unwrap_or_default();
                 match res {
@@ -3134,19 +3984,9 @@ impl SkillsManagerApp {
                 if let Err(e) = self.engine.delete_backup(&backup_id) {
                     self.status_banner = Some((e.to_string(), true));
                 } else {
-                    self.backups = self.engine.list_backups().unwrap_or_default();
+                    self.backups = self.engine.list_manual_backups().unwrap_or_default();
                     self.storage_stats = self.engine.storage_stats();
                 }
-                Task::none()
-            }
-            Message::SetMaxBackups(limit) => {
-                self.settings.max_backups = limit;
-                self.persist_settings();
-                Task::none()
-            }
-            Message::SetBackupTypeFilter(filter) => {
-                self.backup_type_filter = filter;
-                self.confirm_clear_backups = false;
                 Task::none()
             }
             Message::ArmClearAllBackups => {
@@ -3161,11 +4001,11 @@ impl SkillsManagerApp {
                 self.confirm_clear_backups = false;
                 match self.engine.clear_all_backups() {
                     Ok(removed) => {
-                        self.backups = self.engine.list_backups().unwrap_or_default();
+                        self.backups = self.engine.list_manual_backups().unwrap_or_default();
                         self.storage_stats = self.engine.storage_stats();
                         let msg = match self.settings.language {
-                            Language::ZhCn => format!("已清空 {removed} 条本地快照备份"),
-                            Language::EnUs => format!("Cleared {removed} local backup snapshot(s)"),
+                            Language::ZhCn => format!("已清空 {removed} 条本地备份记录"),
+                            Language::EnUs => format!("Cleared {removed} local backup(s)"),
                         };
                         self.status_banner = Some((msg, false));
                     }
@@ -3312,17 +4152,20 @@ impl SkillsManagerApp {
                     item.git_url.clone()
                 };
 
-                self.active_modal = Some(ActiveModal::StoreSkillInstall(
+                self.modal_fetch_seq = self.modal_fetch_seq.wrapping_add(1);
+                let seq = self.modal_fetch_seq;
+                self.active_modal = Some(ActiveModal::StoreSkillInstall(Box::new(
                     StoreSkillInstallModalState {
                         item,
                         target_scope,
                         target_agent_ids: defaults,
                         fetching: true,
+                        fetch_seq: seq,
                         staged_bundle: None,
                         selected_candidate_indices: HashSet::new(),
                         error: None,
                     },
-                ));
+                )));
 
                 let settings = self.settings.clone();
                 Task::perform(
@@ -3334,7 +4177,7 @@ impl SkillsManagerApp {
                         .map(Arc::new)
                         .map_err(|e| e.to_string())
                     },
-                    Message::StoreSkillBundleReady,
+                    move |res| Message::StoreSkillBundleReady(seq, res),
                 )
             }
             Message::OpenStoreSkillUpdateModal(item) => {
@@ -3383,7 +4226,7 @@ impl SkillsManagerApp {
                     }
                 }
 
-                self.active_modal = Some(ActiveModal::StoreSkillUpdate(
+                self.active_modal = Some(ActiveModal::StoreSkillUpdate(Box::new(
                     StoreSkillUpdateModalState {
                         item,
                         choices,
@@ -3392,7 +4235,7 @@ impl SkillsManagerApp {
                         running: false,
                         error: None,
                     },
-                ));
+                )));
                 Task::none()
             }
             Message::StoreSkillUpdateToggleAgent(idx) => {
@@ -3537,8 +4380,11 @@ impl SkillsManagerApp {
                 }));
                 Task::none()
             }
-            Message::StoreSkillBundleReady(res) => {
+            Message::StoreSkillBundleReady(seq, res) => {
                 if let Some(ActiveModal::StoreSkillInstall(m)) = &mut self.active_modal {
+                    if m.fetch_seq != seq {
+                        return Task::none();
+                    }
                     m.fetching = false;
                     match res {
                         Ok(bundle) => {
@@ -3710,6 +4556,7 @@ impl SkillsManagerApp {
                             self.mcp_store_items.push(item);
                         }
                     }
+                    sort_mcp_store_items(&mut self.mcp_store_items);
                 } else {
                     self.mcp_store_items = response.items;
                 }
@@ -3771,19 +4618,21 @@ impl SkillsManagerApp {
                 }
 
                 let server_name = item.suggested_name.clone();
-                self.active_modal = Some(ActiveModal::StoreMcpInstall(StoreMcpInstallModalState {
-                    item,
-                    server_name,
-                    selected_option_idx: 0,
-                    env_values,
-                    header_values,
-                    arg_values,
-                    mask_secrets: self.settings.mask_secrets,
-                    target_scope,
-                    target_agent_ids: defaults,
-                    runtime_available,
-                    error: None,
-                }));
+                self.active_modal = Some(ActiveModal::StoreMcpInstall(Box::new(
+                    StoreMcpInstallModalState {
+                        item,
+                        server_name,
+                        selected_option_idx: 0,
+                        env_values,
+                        header_values,
+                        arg_values,
+                        mask_secrets: self.settings.mask_secrets,
+                        target_scope,
+                        target_agent_ids: defaults,
+                        runtime_available,
+                        error: None,
+                    },
+                )));
                 Task::none()
             }
             Message::OpenStoreMcpUpdate(item) => {
@@ -3827,10 +4676,10 @@ impl SkillsManagerApp {
                         (item, primary, peers, status)
                     },
                     |(item, primary, peers, status)| Message::StoreMcpUpdateChecked {
-                        item,
+                        item: Box::new(item),
                         primary,
                         peers,
-                        status,
+                        status: Box::new(status),
                     },
                 )
             }
@@ -3840,6 +4689,7 @@ impl SkillsManagerApp {
                 peers,
                 status,
             } => {
+                let status = *status;
                 self.update_report
                     .mcps
                     .insert((primary.agent_id.clone(), primary.canonical_key()), status.clone());
@@ -3954,7 +4804,8 @@ impl SkillsManagerApp {
                             match self.engine.delete_skill(&sk, permanent) {
                                 Ok(()) => {
                                     removed += 1;
-                                    self.batch_selected_paths.remove(&sk.path);
+                                    self.batch_selected_keys
+                                        .remove(&(sk.agent_id.clone(), sk.path.clone()));
                                     if self
                                         .selected_skill_key
                                         .as_ref()
@@ -4037,7 +4888,7 @@ impl SkillsManagerApp {
                         } else if removed > 0 {
                             self.status_banner = Some((
                                 format!(
-                                    "已卸载 MCP（已自动备份原配置）: {item_title}（{removed} 个 Agent）"
+                                    "已卸载 MCP: {item_title}（{removed} 个 Agent）"
                                 ),
                                 false,
                             ));
@@ -4167,6 +5018,8 @@ impl SkillsManagerApp {
                             transport: transport.clone(),
                             enabled: true,
                             disabled_via_stash: false,
+                            managed: matches!(target_scope, Scope::Global)
+                                && self.snapshot.managed.enabled,
                             extra_fields: BTreeMap::new(),
                             config_path: agent.mcp_config_path.clone().unwrap_or_default(),
                         };
@@ -4317,6 +5170,50 @@ impl SkillsManagerApp {
             },
             Message::ToggleSidebarCollapsed => {
                 self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
+                self.sidebar_resizing = false;
+                self.sidebar_resize_hovered = false;
+                self.persist_settings();
+                Task::none()
+            }
+            Message::SidebarResizeStart => {
+                if !self.settings.sidebar_collapsed {
+                    let now = Instant::now();
+                    if self
+                        .last_sash_click
+                        .is_some_and(|prev| now.duration_since(prev) < Duration::from_millis(320))
+                    {
+                        self.last_sash_click = None;
+                        self.sidebar_resizing = false;
+                        self.settings.sidebar_width = None;
+                        self.persist_settings();
+                    } else {
+                        self.last_sash_click = Some(now);
+                        self.sidebar_resizing = true;
+                    }
+                }
+                Task::none()
+            }
+            Message::SidebarResizeMove(x) => {
+                if self.sidebar_resizing && !self.settings.sidebar_collapsed {
+                    let clamped = x.clamp(196.0, self.max_sidebar_width()).round() as u16;
+                    self.settings.sidebar_width = Some(clamped);
+                }
+                Task::none()
+            }
+            Message::SidebarResizeEnd => {
+                if self.sidebar_resizing {
+                    self.sidebar_resizing = false;
+                    self.persist_settings();
+                }
+                Task::none()
+            }
+            Message::SidebarResizeHover(hovered) => {
+                self.sidebar_resize_hovered = hovered;
+                Task::none()
+            }
+            Message::SidebarResizeReset => {
+                self.sidebar_resizing = false;
+                self.settings.sidebar_width = None;
                 self.persist_settings();
                 Task::none()
             }
@@ -4324,7 +5221,7 @@ impl SkillsManagerApp {
                 self.settings_tab = tab;
                 self.confirm_clear_backups = false;
                 if tab == SettingsTab::DataBackups {
-                    self.backups = self.engine.list_backups().unwrap_or_default();
+                    self.backups = self.engine.list_manual_backups().unwrap_or_default();
                     self.storage_stats = self.engine.storage_stats();
                     self.settings_data_dir_input = self.engine.paths.root.display().to_string();
                     self.settings_data_dir_error = None;
@@ -4358,6 +5255,46 @@ impl SkillsManagerApp {
             }
             Message::SetTheme(theme) => {
                 self.settings.theme = theme;
+                self.persist_settings();
+                Task::none()
+            }
+            Message::CheckAppUpdateNow => self.dispatch_app_update_check(),
+            Message::AppUpdateChecked(res) => {
+                self.checking_app_update = false;
+                self.settings.app_last_update_check = Some(res.checked_at);
+                self.persist_settings();
+                if self.nav == MainNav::Settings && self.settings_tab == SettingsTab::About {
+                    if let Some(err) = &res.error {
+                        self.status_banner = Some((err.clone(), true));
+                    } else if res.has_update {
+                        let ver = res.latest_version.as_deref().unwrap_or("");
+                        let msg = match self.settings.language {
+                            Language::ZhCn => format!("发现 Skills Manager 新版本 v{ver}"),
+                            Language::EnUs => format!("New Skills Manager version v{ver} available"),
+                        };
+                        self.status_banner = Some((msg, false));
+                    } else {
+                        let msg = match self.settings.language {
+                            Language::ZhCn => {
+                                format!("当前已是最新版本 v{}", env!("CARGO_PKG_VERSION"))
+                            }
+                            Language::EnUs => {
+                                format!("Already up to date (v{})", env!("CARGO_PKG_VERSION"))
+                            }
+                        };
+                        self.status_banner = Some((msg, false));
+                    }
+                }
+                self.app_update_result = Some(res);
+                Task::none()
+            }
+            Message::SettingsToggleAppAutoCheck => {
+                self.settings.app_auto_check_updates = !self.settings.app_auto_check_updates;
+                self.persist_settings();
+                Task::none()
+            }
+            Message::SettingsSetAppUpdateChannel(channel) => {
+                self.settings.app_update_channel = channel;
                 self.persist_settings();
                 Task::none()
             }
@@ -4440,7 +5377,7 @@ impl SkillsManagerApp {
                                 self.settings.close_behavior == CloseBehavior::MinimizeToTray,
                             );
                         }
-                        self.backups = self.engine.list_backups().unwrap_or_default();
+                        self.backups = self.engine.list_manual_backups().unwrap_or_default();
                         self.storage_stats = self.engine.storage_stats();
                         self.sources_registry = self.engine.load_sources().unwrap_or_default();
                         let msg = match (self.settings.language, outcome) {
@@ -4452,7 +5389,7 @@ impl SkillsManagerApp {
                                 self.engine.paths.root.display()
                             ),
                             (Language::ZhCn, DataDirSwitchOutcome::LoadedExisting) => format!(
-                                "已切换并加载目标目录已有配置与快照：{}",
+                                "已切换并加载目标目录已有配置与备份：{}",
                                 self.engine.paths.root.display()
                             ),
                             (Language::EnUs, DataDirSwitchOutcome::Unchanged) => {
@@ -4492,7 +5429,7 @@ impl SkillsManagerApp {
                             self.settings.close_behavior == CloseBehavior::MinimizeToTray,
                         );
                     }
-                    self.backups = self.engine.list_backups().unwrap_or_default();
+                    self.backups = self.engine.list_manual_backups().unwrap_or_default();
                     self.storage_stats = self.engine.storage_stats();
                     self.sources_registry = self.engine.load_sources().unwrap_or_default();
                     let msg = match self.settings.language {
@@ -4884,14 +5821,16 @@ impl SkillsManagerApp {
                     })
                     .collect();
 
-                self.active_modal = Some(ActiveModal::UpdateSkill(UpdateSkillModalState {
-                    primary_agent_name,
-                    primary_skill: skill,
-                    status,
-                    linked_peers,
-                    running: false,
-                    error: None,
-                }));
+                self.active_modal = Some(ActiveModal::UpdateSkill(Box::new(
+                    UpdateSkillModalState {
+                        primary_agent_name,
+                        primary_skill: skill,
+                        status,
+                        linked_peers,
+                        running: false,
+                        error: None,
+                    },
+                )));
                 Task::none()
             }
             Message::UpdateSkillTogglePeer(idx) => {
@@ -4961,11 +5900,7 @@ impl SkillsManagerApp {
                 self.mark_skills_synced_in_report(&outcome.synced_keys);
                 let mut parts = Vec::new();
                 if outcome.updated > 0 {
-                    if self.settings.auto_backup {
-                        parts.push(format!("已安全更新 {} 项 Skill（已自动快照备份）", outcome.updated));
-                    } else {
-                        parts.push(format!("已更新 {} 项 Skill", outcome.updated));
-                    }
+                    parts.push(format!("已更新 {} 项 Skill", outcome.updated));
                 }
                 if outcome.unchanged > 0 {
                     parts.push(format!("内容已最新 {}", outcome.unchanged));
@@ -5024,6 +5959,7 @@ impl SkillsManagerApp {
                 let paths = self.engine.paths.clone();
                 let settings = self.settings.clone();
                 let scope = self.active_scope.clone();
+                let all_agents = self.snapshot.agents.clone();
                 let mcp_name = modal.primary_entry.name.clone();
                 let job_count = jobs.len();
                 let label = match self.settings.language {
@@ -5039,6 +5975,16 @@ impl SkillsManagerApp {
                         for (agent, entry, st) in jobs {
                             match apply_mcp_update(&paths, &settings, &agent, &scope, &entry, &st, mode).await {
                                 Ok(msg) => {
+                                    if matches!(scope, Scope::Global)
+                                        && matches!(mode, McpUpgradeMode::PinLatestVersion)
+                                    {
+                                        let _ = sync_managed_mcp_to_enabled_agents(
+                                            &paths,
+                                            settings.effective_auto_backup_limit(),
+                                            &all_agents,
+                                            &entry.name,
+                                        );
+                                    }
                                     ok_count += 1;
                                     last_msg = msg;
                                     synced_keys.push((
@@ -5135,7 +6081,7 @@ impl SkillsManagerApp {
                                 selected: !st.locally_modified,
                                 kind: BatchUpdateItemKind::Skill {
                                     skill: skill.clone(),
-                                    status: st.clone(),
+                                    status: Box::new(st.clone()),
                                 },
                             });
                         }
@@ -5180,7 +6126,7 @@ impl SkillsManagerApp {
                                 selected: action != McpUpdateAction::LocalGitHintOnly,
                                 kind: BatchUpdateItemKind::Mcp {
                                     entry: srv.clone(),
-                                    status: st.clone(),
+                                    status: Box::new(st.clone()),
                                     action,
                                     upgrade_mode: default_mode,
                                 },
@@ -5299,7 +6245,12 @@ impl SkillsManagerApp {
                             upgrade_mode,
                             ..
                         } => {
-                            mcp_jobs.push((agent, entry.clone(), status.clone(), *upgrade_mode));
+                            mcp_jobs.push((
+                                agent,
+                                entry.clone(),
+                                status.as_ref().clone(),
+                                *upgrade_mode,
+                            ));
                         }
                     }
                 }
@@ -5325,6 +6276,7 @@ impl SkillsManagerApp {
                 self.start_background_update(label);
                 let paths = self.engine.paths.clone();
                 let settings = self.settings.clone();
+                let all_agents = self.snapshot.agents.clone();
                 Task::perform(
                     async move {
                         // Skills 下载与 MCP 浮动缓存刷新并发执行，进一步缩短批量更新耗时
@@ -5357,6 +6309,14 @@ impl SkillsManagerApp {
                                 .await
                                 {
                                     Ok(_) => {
+                                        if matches!(scope, Scope::Global) {
+                                            let _ = sync_managed_mcp_to_enabled_agents(
+                                                &paths,
+                                                settings.effective_auto_backup_limit(),
+                                                &all_agents,
+                                                &entry.name,
+                                            );
+                                        }
                                         mcp_updated += 1;
                                         mcp_synced_keys.push((
                                             agent.id.clone(),
@@ -5451,6 +6411,709 @@ impl SkillsManagerApp {
                 let _ = open::that(url);
                 Task::none()
             }
+            // === 中心仓托管模式（Global 作用域去重托管、冲突解决与实体化关闭） ===
+            Message::OpenManagedSettings => {
+                self.nav = MainNav::Settings;
+                self.settings_tab = SettingsTab::DataBackups;
+                self.selected_skill_key = None;
+                self.selected_mcp_key = None;
+                Task::none()
+            }
+            Message::OpenManagedEnableModal => {
+                if self.managed_op_in_progress {
+                    return Task::none();
+                }
+                self.managed_op_in_progress = true;
+                let engine = self.engine.clone();
+                let settings = self.settings.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || engine.plan_managed_migration(&settings))
+                            .await
+                            .map_err(|e| format!("预检托管计划失败: {e}"))?
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::ManagedPlanReady,
+                )
+            }
+            Message::ManagedPlanReady(res) => {
+                self.managed_op_in_progress = false;
+                match res {
+                    Ok(plan) => {
+                        let resolutions = plan.default_resolutions();
+                        self.active_modal = Some(ActiveModal::ManagedEnable(Box::new(
+                            ManagedEnableModalState {
+                                plan,
+                                resolutions,
+                                error: None,
+                            },
+                        )));
+                    }
+                    Err(e) => {
+                        self.status_banner = Some((e, true));
+                    }
+                }
+                Task::none()
+            }
+            Message::ManagedSetSkillChoice(key, choice) => {
+                if let Some(ActiveModal::ManagedEnable(m)) = &mut self.active_modal {
+                    m.resolutions.skills.insert(key, choice);
+                }
+                Task::none()
+            }
+            Message::ManagedSetMcpChoice(key, choice) => {
+                if let Some(ActiveModal::ManagedEnable(m)) = &mut self.active_modal {
+                    m.resolutions.mcps.insert(key, choice);
+                }
+                Task::none()
+            }
+            Message::ConfirmEnableManagedMode => {
+                if self.managed_op_in_progress {
+                    return Task::none();
+                }
+                let Some(ActiveModal::ManagedEnable(modal)) = &self.active_modal else {
+                    return Task::none();
+                };
+                self.managed_op_in_progress = true;
+                let engine = self.engine.clone();
+                let settings = self.settings.clone();
+                let plan = modal.plan.clone();
+                let resolutions = modal.resolutions.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            engine.apply_managed_migration(&settings, &plan, &resolutions)
+                        })
+                        .await
+                        .map_err(|e| format!("托管迁移任务中断: {e}"))?
+                        .map_err(|e| e.to_string())
+                    },
+                    Message::ManagedEnableFinished,
+                )
+            }
+            Message::ManagedEnableFinished(res) => {
+                self.managed_op_in_progress = false;
+                match res {
+                    Ok(rep) => {
+                        self.active_modal = None;
+                        self.backups = self.engine.list_manual_backups().unwrap_or_default();
+                        self.storage_stats = self.engine.storage_stats();
+                        self.watch_generation = self.watch_generation.wrapping_add(1);
+                        self.last_internal_write = Some(Instant::now());
+                        let mut summary = match self.settings.language {
+                            Language::ZhCn => format!(
+                                "中心托管已完成：Skills {} 实体（软链 {} / Junction {}）· MCP {} 实体（同步 {}）",
+                                rep.skills_canonical,
+                                rep.skill_symlinks,
+                                rep.skill_junctions,
+                                rep.mcps_canonical,
+                                rep.mcp_synced_enabled
+                            ),
+                            Language::EnUs => format!(
+                                "Managed Hub active: {} Skills (Symlink {} / Junction {}) · {} MCPs ({} synced)",
+                                rep.skills_canonical,
+                                rep.skill_symlinks,
+                                rep.skill_junctions,
+                                rep.mcps_canonical,
+                                rep.mcp_synced_enabled
+                            ),
+                        };
+                        if rep.repaired_links > 0 {
+                            summary.push_str(&format!(" · 修复断链 {}", rep.repaired_links));
+                        }
+                        if !rep.warnings.is_empty() {
+                            summary.push_str(&format!(" · 警告 {}", rep.warnings.len()));
+                        }
+                        self.status_banner = Some((summary, !rep.warnings.is_empty()));
+                        self.trigger_rescan()
+                    }
+                    Err(e) => {
+                        if let Some(ActiveModal::ManagedEnable(m)) = &mut self.active_modal {
+                            m.error = Some(e);
+                        } else {
+                            self.status_banner = Some((e, true));
+                        }
+                        Task::none()
+                    }
+                }
+            }
+            Message::OpenManagedDisableModal => {
+                if !self.managed_op_in_progress {
+                    self.active_modal = Some(ActiveModal::ManagedDisable);
+                }
+                Task::none()
+            }
+            Message::ConfirmDisableManagedMode => {
+                if self.managed_op_in_progress {
+                    return Task::none();
+                }
+                self.managed_op_in_progress = true;
+                let engine = self.engine.clone();
+                let settings = self.settings.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || engine.disable_managed_mode(&settings))
+                            .await
+                            .map_err(|e| format!("关闭托管任务中断: {e}"))?
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::ManagedDisableFinished,
+                )
+            }
+            Message::ManagedDisableFinished(res) => {
+                self.managed_op_in_progress = false;
+                self.active_modal = None;
+                match res {
+                    Ok(rep) => {
+                        self.backups = self.engine.list_manual_backups().unwrap_or_default();
+                        self.storage_stats = self.engine.storage_stats();
+                        self.watch_generation = self.watch_generation.wrapping_add(1);
+                        self.last_internal_write = Some(Instant::now());
+                        let msg = match self.settings.language {
+                            Language::ZhCn => format!(
+                                "已关闭托管并实体化还原：{} 项激活 Skill · {} 项禁用 Skill · {} 项禁用 MCP（已自动备份）",
+                                rep.skills_materialized,
+                                rep.skills_disabled_restored,
+                                rep.mcps_disabled_restored
+                            ),
+                            Language::EnUs => format!(
+                                "Managed Hub disabled & materialized: {} active skills · {} disabled skills · {} disabled MCPs",
+                                rep.skills_materialized,
+                                rep.skills_disabled_restored,
+                                rep.mcps_disabled_restored
+                            ),
+                        };
+                        self.status_banner = Some((msg, !rep.warnings.is_empty()));
+                        self.trigger_rescan()
+                    }
+                    Err(e) => {
+                        self.status_banner = Some((e, true));
+                        Task::none()
+                    }
+                }
+            }
+            Message::ConfirmPurgeManagedSkill {
+                dir_name,
+                permanent,
+            } => {
+                self.active_modal = None;
+                match self.engine.delete_managed_skill_from_hub(&dir_name, permanent) {
+                    Ok(()) => {
+                        self.selected_skill_key = None;
+                        self.status_banner = Some((
+                            format!("已从中心托管仓删除 Skill '{}'（已同步移除所有 Agent 软链）", dir_name),
+                            false,
+                        ));
+                        self.trigger_rescan()
+                    }
+                    Err(e) => {
+                        self.status_banner = Some((e.to_string(), true));
+                        Task::none()
+                    }
+                }
+            }
+            Message::OpenDeleteMcpModal(entry) => {
+                self.active_modal = Some(ActiveModal::DeleteMcp(DeleteMcpModalState { entry }));
+                Task::none()
+            }
+            Message::ConfirmUnlinkManagedMcp {
+                agent_id,
+                server_name,
+            } => {
+                self.active_modal = None;
+                let Some(agent) = self
+                    .snapshot
+                    .agents
+                    .iter()
+                    .find(|a| a.id == agent_id)
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                match self.engine.delete_mcp_server(
+                    &self.settings,
+                    &agent,
+                    &self.active_scope,
+                    &server_name,
+                ) {
+                    Ok(()) => {
+                        self.status_banner = Some((
+                            format!("已取消 {} 对托管 MCP '{}' 的关联（中心仓保留）", agent.name, server_name),
+                            false,
+                        ));
+                        self.trigger_rescan()
+                    }
+                    Err(e) => {
+                        self.status_banner = Some((e.to_string(), true));
+                        Task::none()
+                    }
+                }
+            }
+            Message::ConfirmPurgeManagedMcp {
+                server_name,
+                permanent,
+            } => {
+                self.active_modal = None;
+                match self
+                    .engine
+                    .delete_managed_mcp_from_hub(&self.settings, &server_name, permanent)
+                {
+                    Ok(()) => {
+                        self.selected_mcp_key = None;
+                        self.status_banner = Some((
+                            format!("已从中心托管仓彻底删除 MCP '{}'（已同步移除所有 Agent）", server_name),
+                            false,
+                        ));
+                        self.trigger_rescan()
+                    }
+                    Err(e) => {
+                        self.status_banner = Some((e.to_string(), true));
+                        Task::none()
+                    }
+                }
+            }
+            // === 矩阵跨全端统一管理（批量启停、批量探活、统一删除与快捷新增 MCP） ===
+            Message::OpenMatrixAddMcpModal => {
+                if let Some(first_agent) = self
+                    .snapshot
+                    .agents
+                    .iter()
+                    .find(|a| a.detected && a.supports_mcp())
+                {
+                    let is_managed = matches!(self.active_scope, Scope::Global)
+                        && self.snapshot.managed.enabled;
+                    self.active_modal =
+                        Some(ActiveModal::McpEditor(Box::new(McpEditorModalState {
+                            agent_id: first_agent.id.clone(),
+                            editing_existing: false,
+                            original_name: None,
+                            existing_extra: BTreeMap::new(),
+                            existing_enabled: true,
+                            existing_stashed: false,
+                            is_managed,
+                            tab: McpEditorTab::Form,
+                            name: String::new(),
+                            transport_kind: McpTransportKind::Stdio,
+                            command: "npx".to_string(),
+                            args: String::new(),
+                            cwd: String::new(),
+                            url: String::new(),
+                            kv_editor: text_editor::Content::new(),
+                            snippet_editor: text_editor::Content::new(),
+                            error: None,
+                        })));
+                }
+                Task::none()
+            }
+            Message::MatrixToggleSelectSkill(key) => {
+                if !self.matrix_selected_skills.remove(&key) {
+                    self.matrix_selected_skills.insert(key);
+                }
+                Task::none()
+            }
+            Message::MatrixSelectAllVisibleSkills => {
+                let query = self.search_query.trim().to_ascii_lowercase();
+                for sk in self
+                    .snapshot
+                    .skills
+                    .iter()
+                    .chain(self.snapshot.hub_only_skills.iter())
+                {
+                    if sk.origin.is_read_only() {
+                        continue;
+                    }
+                    if !query.is_empty()
+                        && !sk.display_name.to_ascii_lowercase().contains(&query)
+                        && !sk.dir_name.to_ascii_lowercase().contains(&query)
+                        && !sk.description.to_ascii_lowercase().contains(&query)
+                    {
+                        continue;
+                    }
+                    self.matrix_selected_skills.insert(sk.canonical_key());
+                }
+                Task::none()
+            }
+            Message::MatrixClearSkillSelection => {
+                self.matrix_selected_skills.clear();
+                Task::none()
+            }
+            Message::MatrixToggleSelectMcp(key) => {
+                if !self.matrix_selected_mcps.remove(&key) {
+                    self.matrix_selected_mcps.insert(key);
+                }
+                Task::none()
+            }
+            Message::MatrixSelectAllVisibleMcps => {
+                let query = self.search_query.trim().to_ascii_lowercase();
+                for m in self
+                    .snapshot
+                    .mcp_servers
+                    .iter()
+                    .chain(self.snapshot.hub_only_mcps.iter())
+                {
+                    if !query.is_empty()
+                        && !m.name.to_ascii_lowercase().contains(&query)
+                        && !m.transport.summary().to_ascii_lowercase().contains(&query)
+                    {
+                        continue;
+                    }
+                    self.matrix_selected_mcps.insert(m.canonical_key());
+                }
+                Task::none()
+            }
+            Message::MatrixClearMcpSelection => {
+                self.matrix_selected_mcps.clear();
+                Task::none()
+            }
+            Message::MatrixToggleSkillAllAgents {
+                dir_name,
+                target_enabled,
+            } => {
+                match self.engine.set_skill_enabled_all_agents(
+                    &self.settings,
+                    &self.active_scope,
+                    &dir_name,
+                    target_enabled,
+                ) {
+                    Ok(cnt) => {
+                        let verb = if target_enabled {
+                            "已全端启用 Skill"
+                        } else {
+                            "已全端禁用 Skill"
+                        };
+                        self.status_banner =
+                            Some((format!("{verb} '{dir_name}'（影响 {cnt} 个 Agent）"), false));
+                        self.trigger_rescan()
+                    }
+                    Err(e) => {
+                        self.status_banner = Some((e.to_string(), true));
+                        Task::none()
+                    }
+                }
+            }
+            Message::MatrixBatchToggleSkillsAllAgents { target_enabled } => {
+                let keys: Vec<String> = self.matrix_selected_skills.iter().cloned().collect();
+                let mut dir_names = Vec::new();
+                for k in &keys {
+                    if let Some(sk) = self
+                        .snapshot
+                        .skills
+                        .iter()
+                        .chain(self.snapshot.hub_only_skills.iter())
+                        .find(|s| &s.canonical_key() == k && !s.origin.is_read_only())
+                    {
+                        dir_names.push(sk.dir_name.clone());
+                    }
+                }
+                let mut total_ops = 0usize;
+                let mut errors = Vec::new();
+                for dir_name in &dir_names {
+                    match self.engine.set_skill_enabled_all_agents(
+                        &self.settings,
+                        &self.active_scope,
+                        dir_name,
+                        target_enabled,
+                    ) {
+                        Ok(n) => total_ops += n,
+                        Err(e) => errors.push(format!("{dir_name}: {e}")),
+                    }
+                }
+                self.matrix_selected_skills.clear();
+                let verb = if target_enabled {
+                    "已批量全端启用"
+                } else {
+                    "已批量全端禁用"
+                };
+                let mut msg = format!("{verb} {} 项 Skills（变更 {total_ops} 处）", dir_names.len());
+                if !errors.is_empty() {
+                    msg.push_str(&format!(" · 失败 {}: {}", errors.len(), errors[0]));
+                }
+                self.status_banner = Some((msg, !errors.is_empty()));
+                self.trigger_rescan()
+            }
+            Message::MatrixToggleMcpAllAgents {
+                server_name,
+                target_enabled,
+            } => {
+                match self.engine.set_mcp_enabled_all_agents(
+                    &self.settings,
+                    &self.active_scope,
+                    &server_name,
+                    target_enabled,
+                ) {
+                    Ok(cnt) => {
+                        let verb = if target_enabled {
+                            "已全端启用 MCP"
+                        } else {
+                            "已全端禁用 MCP"
+                        };
+                        self.status_banner =
+                            Some((format!("{verb} '{server_name}'（影响 {cnt} 个 Agent）"), false));
+                        self.trigger_rescan()
+                    }
+                    Err(e) => {
+                        self.status_banner = Some((e.to_string(), true));
+                        Task::none()
+                    }
+                }
+            }
+            Message::MatrixBatchToggleMcpsAllAgents { target_enabled } => {
+                let keys: Vec<String> = self.matrix_selected_mcps.iter().cloned().collect();
+                let mut names = Vec::new();
+                for k in &keys {
+                    if let Some(m) = self
+                        .snapshot
+                        .mcp_servers
+                        .iter()
+                        .chain(self.snapshot.hub_only_mcps.iter())
+                        .find(|x| &x.canonical_key() == k)
+                    {
+                        names.push(m.name.clone());
+                    }
+                }
+                let mut total_ops = 0usize;
+                let mut errors = Vec::new();
+                for name in &names {
+                    match self.engine.set_mcp_enabled_all_agents(
+                        &self.settings,
+                        &self.active_scope,
+                        name,
+                        target_enabled,
+                    ) {
+                        Ok(n) => total_ops += n,
+                        Err(e) => errors.push(format!("{name}: {e}")),
+                    }
+                }
+                self.matrix_selected_mcps.clear();
+                let verb = if target_enabled {
+                    "已批量全端启用"
+                } else {
+                    "已批量全端禁用"
+                };
+                let mut msg = format!("{verb} {} 项 MCP（变更 {total_ops} 处）", names.len());
+                if !errors.is_empty() {
+                    msg.push_str(&format!(" · 失败 {}: {}", errors.len(), errors[0]));
+                }
+                self.status_banner = Some((msg, !errors.is_empty()));
+                self.trigger_rescan()
+            }
+            Message::OpenMatrixDeleteSkillsModal(items) => {
+                if !items.is_empty() {
+                    self.active_modal = Some(ActiveModal::MatrixDeleteSkills(
+                        MatrixDeleteSkillsModalState { items },
+                    ));
+                }
+                Task::none()
+            }
+            Message::OpenMatrixBatchDeleteSkillsModal => {
+                let mut items = Vec::new();
+                let mut seen = HashSet::new();
+                for key in &self.matrix_selected_skills {
+                    if !seen.insert(key.clone()) {
+                        continue;
+                    }
+                    let matched: Vec<&SkillEntry> = self
+                        .snapshot
+                        .skills
+                        .iter()
+                        .chain(self.snapshot.hub_only_skills.iter())
+                        .filter(|sk| &sk.canonical_key() == key && !sk.origin.is_read_only())
+                        .collect();
+                    if let Some(first) = matched.first() {
+                        let is_managed = matched.iter().any(|s| s.origin.is_managed());
+                        let agent_cnt = matched
+                            .iter()
+                            .filter(|s| s.agent_id != skills_manager_core::HUB_VARIANT_AGENT_ID)
+                            .map(|s| s.agent_id.as_str())
+                            .collect::<HashSet<_>>()
+                            .len();
+                        items.push((
+                            first.dir_name.clone(),
+                            first.display_name.clone(),
+                            is_managed,
+                            agent_cnt,
+                        ));
+                    }
+                }
+                items.sort_by_key(|a| a.0.to_ascii_lowercase());
+                if !items.is_empty() {
+                    self.active_modal = Some(ActiveModal::MatrixDeleteSkills(
+                        MatrixDeleteSkillsModalState { items },
+                    ));
+                }
+                Task::none()
+            }
+            Message::ConfirmMatrixDeleteSkills { permanent } => {
+                if self.batch_delete_in_progress {
+                    return Task::none();
+                }
+                let Some(ActiveModal::MatrixDeleteSkills(modal)) = self.active_modal.take() else {
+                    return Task::none();
+                };
+                self.batch_delete_in_progress = true;
+                let engine = self.engine.clone();
+                let settings = self.settings.clone();
+                let scope = self.active_scope.clone();
+                let items = modal.items;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let mut deleted = 0usize;
+                            let mut errors = Vec::new();
+                            for (dir_name, display_name, _, _) in items {
+                                match engine.delete_skill_across_all_agents(
+                                    &settings, &scope, &dir_name, permanent,
+                                ) {
+                                    Ok(_) => deleted += 1,
+                                    Err(e) => errors.push(format!("{display_name}: {e}")),
+                                }
+                            }
+                            (deleted, errors)
+                        })
+                        .await
+                        .unwrap_or_else(|e| (0, vec![format!("统一删除任务中断: {e}")]))
+                    },
+                    move |(deleted, errors)| Message::MatrixDeleteSkillsFinished {
+                        deleted,
+                        errors,
+                        permanent,
+                    },
+                )
+            }
+            Message::MatrixDeleteSkillsFinished {
+                deleted,
+                errors,
+                permanent,
+            } => {
+                self.batch_delete_in_progress = false;
+                self.matrix_selected_skills.clear();
+                self.selected_skill_key = None;
+                let verb = if permanent {
+                    "已彻底跨全端删除"
+                } else {
+                    "已跨全端移除并移入回收站"
+                };
+                let mut msg = format!("{verb} {deleted} 项 Skills");
+                if !errors.is_empty() {
+                    msg.push_str(&format!(" · 失败 {}: {}", errors.len(), errors[0]));
+                }
+                self.status_banner = Some((msg, !errors.is_empty()));
+                self.trigger_rescan()
+            }
+            Message::OpenMatrixDeleteMcpsModal(items) => {
+                if !items.is_empty() {
+                    self.active_modal = Some(ActiveModal::MatrixDeleteMcps(
+                        MatrixDeleteMcpsModalState { items },
+                    ));
+                }
+                Task::none()
+            }
+            Message::OpenMatrixBatchDeleteMcpsModal => {
+                let mut items = Vec::new();
+                let mut seen = HashSet::new();
+                for key in &self.matrix_selected_mcps {
+                    if !seen.insert(key.clone()) {
+                        continue;
+                    }
+                    let matched: Vec<&McpServerEntry> = self
+                        .snapshot
+                        .mcp_servers
+                        .iter()
+                        .chain(self.snapshot.hub_only_mcps.iter())
+                        .filter(|m| &m.canonical_key() == key)
+                        .collect();
+                    if let Some(first) = matched.first() {
+                        let is_managed = matched.iter().any(|m| m.managed);
+                        let agent_cnt = matched
+                            .iter()
+                            .filter(|m| m.agent_id != skills_manager_core::HUB_VARIANT_AGENT_ID)
+                            .map(|m| m.agent_id.as_str())
+                            .collect::<HashSet<_>>()
+                            .len();
+                        items.push((
+                            first.name.clone(),
+                            first.transport.summary(),
+                            is_managed,
+                            agent_cnt,
+                        ));
+                    }
+                }
+                items.sort_by_key(|a| a.0.to_ascii_lowercase());
+                if !items.is_empty() {
+                    self.active_modal = Some(ActiveModal::MatrixDeleteMcps(
+                        MatrixDeleteMcpsModalState { items },
+                    ));
+                }
+                Task::none()
+            }
+            Message::ConfirmMatrixDeleteMcps { permanent } => {
+                if self.batch_delete_in_progress {
+                    return Task::none();
+                }
+                let Some(ActiveModal::MatrixDeleteMcps(modal)) = self.active_modal.take() else {
+                    return Task::none();
+                };
+                self.batch_delete_in_progress = true;
+                let engine = self.engine.clone();
+                let settings = self.settings.clone();
+                let scope = self.active_scope.clone();
+                let items = modal.items;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let mut deleted = 0usize;
+                            let mut errors = Vec::new();
+                            for (name, _, _, _) in items {
+                                match engine.delete_mcp_across_all_agents(
+                                    &settings, &scope, &name, permanent,
+                                ) {
+                                    Ok(_) => deleted += 1,
+                                    Err(e) => errors.push(format!("{name}: {e}")),
+                                }
+                            }
+                            (deleted, errors)
+                        })
+                        .await
+                        .unwrap_or_else(|e| (0, vec![format!("统一删除 MCP 任务中断: {e}")]))
+                    },
+                    move |(deleted, errors)| Message::MatrixDeleteMcpsFinished {
+                        deleted,
+                        errors,
+                        permanent,
+                    },
+                )
+            }
+            Message::MatrixDeleteMcpsFinished {
+                deleted,
+                errors,
+                permanent,
+            } => {
+                self.batch_delete_in_progress = false;
+                self.matrix_selected_mcps.clear();
+                self.selected_mcp_key = None;
+                let verb = if permanent {
+                    "已彻底跨全端删除"
+                } else {
+                    "已跨全端移除"
+                };
+                let mut msg = format!("{verb} {deleted} 项 MCP");
+                if !errors.is_empty() {
+                    msg.push_str(&format!(" · 失败 {}: {}", errors.len(), errors[0]));
+                }
+                self.status_banner = Some((msg, !errors.is_empty()));
+                self.trigger_rescan()
+            }
+            Message::ProbeSelectedMatrixMcps => {
+                let entries: Vec<McpServerEntry> = self
+                    .snapshot
+                    .mcp_servers
+                    .iter()
+                    .chain(self.snapshot.hub_only_mcps.iter())
+                    .filter(|m| self.matrix_selected_mcps.contains(&m.canonical_key()))
+                    .cloned()
+                    .collect();
+                self.start_batch_mcp_probe(entries)
+            }
         }
     }
 
@@ -5459,72 +7122,142 @@ impl SkillsManagerApp {
         let s = Strings::for_lang(self.settings.language);
 
         let sidebar = self.view_sidebar(tokens, s);
-        let content = match &self.active_modal {
-            Some(ActiveModal::CustomAgent(form)) => modals::view_custom_agent_modal(tokens, s, form),
-            Some(ActiveModal::CopySkill(modal)) => modals::view_copy_modal(self, tokens, s, modal),
-            Some(ActiveModal::Conflict(conflict)) => {
-                modals::view_conflict_modal(tokens, s, conflict)
-            }
-            Some(ActiveModal::DeleteSkill(modal)) => modals::view_delete_modal(tokens, s, modal),
-            Some(ActiveModal::InstallSkill(modal)) => {
-                modals::view_install_modal(self, tokens, s, modal)
-            }
-            Some(ActiveModal::McpEditor(modal)) => mcp::view_mcp_editor_modal(tokens, s, modal),
-            Some(ActiveModal::CopyMcp(modal)) => mcp::view_copy_mcp_modal(self, tokens, s, modal),
-            Some(ActiveModal::StoreSkillInstall(modal)) => {
-                store::view_store_skill_install_modal(self, tokens, s, modal)
-            }
-            Some(ActiveModal::StoreSkillUpdate(modal)) => {
-                store::view_store_skill_update_modal(self, tokens, s, modal)
-            }
-            Some(ActiveModal::StoreMcpInstall(modal)) => {
-                store::view_store_mcp_install_modal(self, tokens, s, modal)
-            }
-            Some(ActiveModal::StoreUninstall(modal)) => {
-                store::view_store_uninstall_modal(self, tokens, s, modal)
-            }
-            Some(ActiveModal::BatchUpdateReview(modal)) => {
-                updates::view_batch_update_review_modal(self, tokens, s, modal)
-            }
-            Some(ActiveModal::BindSource(modal)) => {
-                updates::view_bind_source_modal(self, tokens, s, modal)
-            }
-            Some(ActiveModal::UpdateSkill(modal)) => {
-                updates::view_update_skill_modal(self, tokens, s, modal)
-            }
-            Some(ActiveModal::UpdateMcp(modal)) => {
-                updates::view_update_mcp_modal(self, tokens, s, modal)
-            }
-            None => self.view_main_area(tokens, s),
-        };
+        let animated_sidebar_w = self.current_sidebar_width();
 
-        let mut layout = row![sidebar, content]
-            .width(Length::Fill)
-            .height(Length::Fill);
+        let mut layout = row![sidebar].width(Length::Fill).height(Length::Fill);
 
-        if self.active_modal.is_none() {
-            if let Some(detail) = self.view_detail_drawer(tokens, s) {
-                layout = layout.push(detail);
-            } else if let Some(mcp_detail) = mcp::view_mcp_detail_drawer(self, tokens, s) {
-                layout = layout.push(mcp_detail);
-            } else if let Some(skill_store_detail) =
-                store::view_skill_store_drawer(self, tokens, s)
-            {
-                layout = layout.push(skill_store_detail);
-            } else if let Some(mcp_store_detail) = store::view_mcp_store_drawer(self, tokens, s) {
-                layout = layout.push(mcp_store_detail);
+        if !self.settings.sidebar_collapsed && animated_sidebar_w >= 155.0 {
+            let handle_active = self.sidebar_resizing || self.sidebar_resize_hovered;
+            let line_color = if handle_active {
+                tokens.accent
+            } else {
+                tokens.border_subtle
+            };
+            let line_width = if handle_active { 2.0 } else { 1.0 };
+            let sash_line = container(Space::with_width(Length::Fixed(line_width)))
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(line_color)),
+                    ..Default::default()
+                });
+            let sash = mouse_area(
+                container(sash_line)
+                    .width(Length::Fixed(6.0))
+                    .height(Length::Fill)
+                    .center_x(Length::Fixed(6.0)),
+            )
+            .interaction(mouse::Interaction::ResizingHorizontally)
+            .on_press(Message::SidebarResizeStart)
+            .on_enter(Message::SidebarResizeHover(true))
+            .on_exit(Message::SidebarResizeHover(false))
+            .on_right_press(Message::SidebarResizeReset);
+            layout = layout.push(sash);
+        }
+
+        layout = layout.push(self.view_main_area(tokens, s));
+
+        let animated_drawer_w = self.current_drawer_width();
+        if animated_drawer_w > 0.5 && self.has_any_drawer_selection() {
+            let drawer_opt = self
+                .view_detail_drawer(tokens, s)
+                .or_else(|| mcp::view_mcp_detail_drawer(self, tokens, s))
+                .or_else(|| store::view_skill_store_drawer(self, tokens, s))
+                .or_else(|| store::view_mcp_store_drawer(self, tokens, s));
+            if let Some(drawer) = drawer_opt {
+                layout = layout.push(
+                    container(drawer)
+                        .width(Length::Fixed(animated_drawer_w))
+                        .height(Length::Fill)
+                        .clip(true),
+                );
             }
         }
 
-        container(layout)
+        let base = container(layout)
             .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+            .height(Length::Fill);
+
+        if let Some(modal) = &self.active_modal {
+            let modal_view = match modal {
+                ActiveModal::CustomAgent(form) => modals::view_custom_agent_modal(tokens, s, form),
+                ActiveModal::CopySkill(m) => modals::view_copy_modal(self, tokens, s, m),
+                ActiveModal::Conflict(conflict) => modals::view_conflict_modal(tokens, s, conflict),
+                ActiveModal::DeleteSkill(m) => modals::view_delete_modal(tokens, s, m),
+                ActiveModal::DeleteMcp(m) => modals::view_delete_mcp_modal(tokens, s, m),
+                ActiveModal::BatchDeleteSkills(m) => modals::view_batch_delete_modal(
+                    tokens,
+                    s,
+                    m,
+                    self.batch_delete_in_progress,
+                ),
+                ActiveModal::MatrixDeleteSkills(m) => modals::view_matrix_delete_skills_modal(
+                    tokens,
+                    s,
+                    m,
+                    self.batch_delete_in_progress,
+                ),
+                ActiveModal::MatrixDeleteMcps(m) => modals::view_matrix_delete_mcps_modal(
+                    tokens,
+                    s,
+                    m,
+                    self.batch_delete_in_progress,
+                ),
+                ActiveModal::InstallSkill(m) => modals::view_install_modal(self, tokens, s, m),
+                ActiveModal::McpEditor(m) => mcp::view_mcp_editor_modal(tokens, s, m),
+                ActiveModal::CopyMcp(m) => mcp::view_copy_mcp_modal(self, tokens, s, m),
+                ActiveModal::StoreSkillInstall(m) => {
+                    store::view_store_skill_install_modal(self, tokens, s, m)
+                }
+                ActiveModal::StoreSkillUpdate(m) => {
+                    store::view_store_skill_update_modal(self, tokens, s, m)
+                }
+                ActiveModal::StoreMcpInstall(m) => {
+                    store::view_store_mcp_install_modal(self, tokens, s, m)
+                }
+                ActiveModal::StoreUninstall(m) => {
+                    store::view_store_uninstall_modal(self, tokens, s, m)
+                }
+                ActiveModal::BatchUpdateReview(m) => {
+                    updates::view_batch_update_review_modal(self, tokens, s, m)
+                }
+                ActiveModal::BindSource(m) => updates::view_bind_source_modal(self, tokens, s, m),
+                ActiveModal::UpdateSkill(m) => updates::view_update_skill_modal(self, tokens, s, m),
+                ActiveModal::UpdateMcp(m) => updates::view_update_mcp_modal(self, tokens, s, m),
+                ActiveModal::ManagedEnable(m) => {
+                    modals::view_managed_enable_modal(self, tokens, s, m)
+                }
+                ActiveModal::ManagedDisable => modals::view_managed_disable_modal(self, tokens, s),
+            };
+            let p = self.modal_anim.value(self.anim_now).clamp(0.0, 1.0);
+            let scrim = if tokens.is_dark {
+                Color::from_rgba(0.0, 0.0, 0.0, 0.54 * p)
+            } else {
+                Color::from_rgba(0.06, 0.09, 0.14, 0.36 * p)
+            };
+            let overlay = opaque(
+                container(modal_view)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(scrim)),
+                        ..Default::default()
+                    }),
+            );
+            stack![base, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            base.into()
+        }
     }
 
     fn view_sidebar<'a>(&'a self, tokens: UiTokens, s: Strings) -> Element<'a, Message> {
         let detected_count = self.snapshot.agents.iter().filter(|a| a.detected).count();
-        let total_updates = self.count_actionable_updates(None);
+        let has_app_update = self
+            .app_update_result
+            .as_ref()
+            .is_some_and(|r| r.has_update);
 
         let visible_agents: Vec<_> = self
             .snapshot
@@ -5534,7 +7267,8 @@ impl SkillsManagerApp {
             .collect();
 
         // === 折叠态：极简高辨识度图标栏（全部导航、作用域、已装 Agent、自定义 Agent 与设置均显示图标 + 右侧提示） ===
-        if self.settings.sidebar_collapsed {
+        let animated_sidebar_w = self.current_sidebar_width();
+        if animated_sidebar_w < 155.0 {
             let icon_tip = |btn: Element<'a, Message>, tip_text: String| -> Element<'a, Message> {
                 tooltip(
                     btn,
@@ -5570,42 +7304,6 @@ impl SkillsManagerApp {
                 s.sidebar_expand.to_string(),
             );
 
-            let mut check_updates_btn = button(
-                container(ui_icon(
-                    UiIcon::Upgrade,
-                    14.0,
-                    if total_updates > 0 || self.checking_updates || self.updating_in_progress {
-                        tokens.accent
-                    } else {
-                        tokens.text_secondary
-                    },
-                ))
-                .width(Length::Fixed(20.0))
-                .height(Length::Fixed(20.0))
-                .center_x(Length::Fixed(20.0))
-                .center_y(Length::Fixed(20.0)),
-            )
-            .padding([6, 8])
-            .style(subtle_button_style(
-                tokens,
-                total_updates > 0 || self.updating_in_progress,
-            ));
-            if !self.checking_updates {
-                check_updates_btn = check_updates_btn.on_press(Message::CheckUpdatesNow);
-            }
-            let check_tip = if self.updating_in_progress {
-                self.active_update_label
-                    .clone()
-                    .unwrap_or_else(|| s.bg_updating_label.to_string())
-            } else if self.checking_updates {
-                s.btn_checking_updates.to_string()
-            } else if total_updates > 0 {
-                format!("{} (↑{total_updates})", s.btn_check_updates)
-            } else {
-                s.btn_check_updates.to_string()
-            };
-            let check_updates_el = icon_tip(check_updates_btn.into(), check_tip);
-
             let refresh_el = icon_tip(
                 button(
                     container(ui_icon(UiIcon::Refresh, 14.0, tokens.text_secondary))
@@ -5618,7 +7316,7 @@ impl SkillsManagerApp {
                 .style(subtle_button_style(tokens, false))
                 .on_press(Message::Refresh)
                 .into(),
-                s.refresh.to_string(),
+                s.refresh_local.to_string(),
             );
 
             let mut scope_rail = column![
@@ -5719,21 +7417,9 @@ impl SkillsManagerApp {
             let mut agents_rail = column![].spacing(5).align_x(Alignment::Center);
             for agent in visible_agents {
                 let active = matches!(&self.nav, MainNav::Agent(id) if id == &agent.id);
-                let skill_count = self
-                    .snapshot
-                    .skills
-                    .iter()
-                    .filter(|sk| sk.agent_id == agent.id)
-                    .count();
-                let mcp_count = self
-                    .snapshot
-                    .mcp_servers
-                    .iter()
-                    .filter(|m| m.agent_id == agent.id)
-                    .count();
                 let agent_updates = self.count_actionable_updates(Some(&agent.id));
 
-                let mut tip_label = format!("{}  ({}S · {}M)", agent.name, skill_count, mcp_count);
+                let mut tip_label = agent.name.clone();
                 if agent_updates > 0 {
                     tip_label.push_str(&format!("  ↑{agent_updates}"));
                 }
@@ -5808,7 +7494,6 @@ impl SkillsManagerApp {
             let collapsed_body = column![
                 logo_btn,
                 expand_btn,
-                check_updates_el,
                 refresh_el,
                 divider(tokens),
                 scope_rail,
@@ -5847,31 +7532,14 @@ impl SkillsManagerApp {
             .height(Length::Fill);
 
             return container(collapsed_body)
-                .width(Length::Fixed(self.sidebar_width()))
+                .width(Length::Fixed(animated_sidebar_w))
                 .height(Length::Fill)
+                .clip(true)
                 .style(sidebar_style(tokens))
                 .into();
         }
 
-        // === 展开态：品牌标题无统计值 + 顶部收起按钮 + 底部「自定义 Agent」与「设置」同排 ===
-        let mut check_updates_btn = button(ui_icon(
-            UiIcon::Upgrade,
-            13.0,
-            if total_updates > 0 || self.checking_updates || self.updating_in_progress {
-                tokens.accent
-            } else {
-                tokens.text_secondary
-            },
-        ))
-        .style(subtle_button_style(
-            tokens,
-            total_updates > 0 || self.updating_in_progress,
-        ))
-        .padding([5, 6]);
-        if !self.checking_updates {
-            check_updates_btn = check_updates_btn.on_press(Message::CheckUpdatesNow);
-        }
-
+        // === 展开态：简洁顶栏（刷新本机扫描 + 收起侧栏，避免与主区「检查更新」重复） ===
         let header = row![
             app_logo_image(28.0),
             text("Skills Manager")
@@ -5881,28 +7549,17 @@ impl SkillsManagerApp {
                 .wrapping(text::Wrapping::None),
             Space::with_width(Length::Fill),
             tooltip(
-                check_updates_btn,
-                container(
-                    text(if self.checking_updates {
-                        s.btn_checking_updates
-                    } else {
-                        s.btn_check_updates
-                    })
-                    .size(11)
-                    .color(tokens.text_primary)
-                )
-                .padding([4, 8])
-                .style(surface_card_style(tokens, false)),
-                tooltip::Position::Bottom,
-            ),
-            tooltip(
                 button(ui_icon(UiIcon::Refresh, 13.0, tokens.text_secondary))
                     .style(subtle_button_style(tokens, false))
                     .padding([5, 6])
                     .on_press(Message::Refresh),
-                container(text(s.refresh).size(11).color(tokens.text_primary))
-                    .padding([4, 8])
-                    .style(surface_card_style(tokens, false)),
+                container(
+                    text(s.refresh_local)
+                        .size(11)
+                        .color(tokens.text_primary)
+                )
+                .padding([4, 8])
+                .style(surface_card_style(tokens, false)),
                 tooltip::Position::Bottom,
             ),
             tooltip(
@@ -6102,30 +7759,20 @@ impl SkillsManagerApp {
         .on_press(Message::SelectNav(MainNav::McpStore));
 
         let mut agents_list = column![].spacing(3);
+        let max_agent_chars = ((self.sidebar_width() - 88.0) / 7.5).clamp(11.0, 42.0) as usize;
         if visible_agents.is_empty() && !self.loading {
             agents_list = agents_list.push(text(s.empty_agents).size(12).color(tokens.text_muted));
         } else {
             for agent in visible_agents {
-                let skill_count = self
-                    .snapshot
-                    .skills
-                    .iter()
-                    .filter(|sk| sk.agent_id == agent.id)
-                    .count();
-                let mcp_count = self
-                    .snapshot
-                    .mcp_servers
-                    .iter()
-                    .filter(|m| m.agent_id == agent.id)
-                    .count();
                 let active = matches!(&self.nav, MainNav::Agent(id) if id == &agent.id);
 
                 let agent_updates = self.count_actionable_updates(Some(&agent.id));
-                let display_agent_name = if agent_updates > 0 && self.sidebar_width() < 280.0 {
-                    truncate_single_line(&agent.name, 13)
+                let name_budget = if agent_updates > 0 {
+                    max_agent_chars.saturating_sub(4).max(10)
                 } else {
-                    truncate_single_line(&agent.name, 18)
+                    max_agent_chars
                 };
+                let display_agent_name = truncate_single_line(&agent.name, name_budget);
 
                 let mut label_row = row![
                     agent_brand_badge(&agent.id, tokens, 18.0, false),
@@ -6156,37 +7803,6 @@ impl SkillsManagerApp {
                     );
                 }
 
-                if skill_count > 0 || mcp_count > 0 {
-                    let count_str = if mcp_count > 0 && skill_count > 0 {
-                        format!("{skill_count}·{mcp_count}M")
-                    } else if mcp_count > 0 {
-                        format!("{mcp_count}M")
-                    } else {
-                        skill_count.to_string()
-                    };
-                    label_row = label_row.push(
-                        container(
-                            mono_text(count_str)
-                                .size(10)
-                                .color(if active {
-                                    tokens.text_secondary
-                                } else {
-                                    tokens.text_muted
-                                })
-                                .wrapping(text::Wrapping::None),
-                        )
-                        .padding([2, 6])
-                        .style(pill_badge_style(
-                            if active {
-                                tokens.bg_surface
-                            } else {
-                                tokens.bg_recessed
-                            },
-                            tokens.border_strong,
-                        )),
-                    );
-                }
-
                 agents_list = agents_list.push(
                     button(label_row)
                         .width(Length::Fill)
@@ -6195,6 +7811,36 @@ impl SkillsManagerApp {
                         .on_press(Message::SelectNav(MainNav::Agent(agent.id.clone()))),
                 );
             }
+        }
+
+        let mut settings_btn_row = row![
+            ui_icon(
+                UiIcon::Settings,
+                13.0,
+                if self.nav == MainNav::Settings {
+                    tokens.text_primary
+                } else {
+                    tokens.text_secondary
+                },
+            ),
+            text(s.nav_settings)
+                .size(12)
+                .font(if self.nav == MainNav::Settings {
+                    FONT_UI_BOLD
+                } else {
+                    FONT_UI
+                })
+                .wrapping(text::Wrapping::None),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center);
+        if has_app_update {
+            settings_btn_row = settings_btn_row.push(
+                container(Space::with_width(Length::Fixed(6.0)))
+                    .width(Length::Fixed(6.0))
+                    .height(Length::Fixed(6.0))
+                    .style(pill_badge_style(tokens.accent, tokens.accent)),
+            );
         }
 
         let footer = column![
@@ -6214,32 +7860,10 @@ impl SkillsManagerApp {
                 .padding([7, 10])
                 .style(subtle_button_style(tokens, false))
                 .on_press(Message::OpenCustomAgentModal),
-                button(
-                    row![
-                        ui_icon(
-                            UiIcon::Settings,
-                            13.0,
-                            if self.nav == MainNav::Settings {
-                                tokens.text_primary
-                            } else {
-                                tokens.text_secondary
-                            },
-                        ),
-                        text(s.nav_settings)
-                            .size(12)
-                            .font(if self.nav == MainNav::Settings {
-                                FONT_UI_BOLD
-                            } else {
-                                FONT_UI
-                            })
-                            .wrapping(text::Wrapping::None),
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center),
-                )
-                .padding([7, 10])
-                .style(subtle_button_style(tokens, self.nav == MainNav::Settings))
-                .on_press(Message::SelectNav(MainNav::Settings)),
+                button(settings_btn_row)
+                    .padding([7, 10])
+                    .style(subtle_button_style(tokens, self.nav == MainNav::Settings))
+                    .on_press(Message::SelectNav(MainNav::Settings)),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -6279,19 +7903,36 @@ impl SkillsManagerApp {
         .padding(14)
         .height(Length::Fill);
 
-        container(body)
-            .width(Length::Fixed(self.sidebar_width()))
-            .height(Length::Fill)
-            .style(sidebar_style(tokens))
-            .into()
+        let expanded_inner_w = self
+            .settings
+            .sidebar_width
+            .map(|w| w as f32)
+            .unwrap_or_else(|| self.default_expanded_sidebar_width())
+            .clamp(196.0, self.max_sidebar_width());
+
+        container(
+            container(body)
+                .width(Length::Fixed(expanded_inner_w))
+                .height(Length::Fill),
+        )
+        .width(Length::Fixed(animated_sidebar_w))
+        .height(Length::Fill)
+        .clip(true)
+        .style(sidebar_style(tokens))
+        .into()
     }
 
     fn view_main_area<'a>(&'a self, tokens: UiTokens, s: Strings) -> Element<'a, Message> {
-        if self.loading {
+        let activity_phase =
+            cyclic_phase(self.anim_epoch, self.anim_now, Duration::from_millis(1400));
+
+        if self.loading && !self.initial_scan_done {
             return container(
                 column![
                     app_logo_image(56.0),
                     text(s.loading).size(14).color(tokens.text_muted),
+                    container(activity_bar(tokens, activity_phase, tokens.accent))
+                        .width(Length::Fixed(220.0)),
                 ]
                 .spacing(12)
                 .align_x(Alignment::Center),
@@ -6303,9 +7944,11 @@ impl SkillsManagerApp {
             .into();
         }
 
-        let mut root = column![].spacing(12).padding(18).height(Length::Fill);
+        // 固定双槽结构：notices_slot 始终位于索引 0，主视图始终位于索引 1，
+        // 避免提示条出现/消失时改变子组件索引而导致滚动条状态被 iced 重置回顶。
+        let mut notices = column![].spacing(8).width(Length::Fill);
+        let mut has_notices = false;
 
-        // 非阻塞后台任务进度条（后台更新 / 检查更新 / 备份恢复时不锁界面）
         let mut bg_notes: Vec<String> = Vec::new();
         if self.updating_in_progress {
             let desc = self
@@ -6320,17 +7963,47 @@ impl SkillsManagerApp {
         if self.backup_op_in_progress {
             bg_notes.push(s.bg_backup_running.to_string());
         }
+        if self.managed_op_in_progress {
+            bg_notes.push(match self.settings.language {
+                Language::ZhCn => "正在执行托管仓迁移 / 同步...".to_string(),
+                Language::EnUs => "Running Managed Hub operation...".to_string(),
+            });
+        }
+        if self.batch_probe_active {
+            bg_notes.push(match self.settings.language {
+                Language::ZhCn => format!(
+                    "正在批量探测 MCP 服务 ({}/{})...",
+                    self.batch_probe_done, self.batch_probe_total
+                ),
+                Language::EnUs => format!(
+                    "Probing MCP servers ({}/{})...",
+                    self.batch_probe_done, self.batch_probe_total
+                ),
+            });
+        }
+        if self.batch_delete_in_progress {
+            bg_notes.push(match self.settings.language {
+                Language::ZhCn => "正在后台执行批量删除...".to_string(),
+                Language::EnUs => "Deleting selected items in background...".to_string(),
+            });
+        }
         if !bg_notes.is_empty() {
-            root = root.push(
+            has_notices = true;
+            notices = notices.push(
                 container(
-                    row![
-                        ui_icon(UiIcon::Upgrade, 13.0, tokens.accent),
-                        ui_text(bg_notes.join("   |   "))
-                            .size(12)
-                            .color(tokens.accent),
+                    column![
+                        row![
+                            pulsing_dot(tokens.accent, activity_phase),
+                            ui_icon(UiIcon::Upgrade, 13.0, tokens.accent),
+                            ui_text(bg_notes.join("   |   "))
+                                .size(12)
+                                .color(tokens.accent),
+                        ]
+                        .spacing(7)
+                        .align_y(Alignment::Center),
+                        activity_bar(tokens, activity_phase, tokens.accent),
                     ]
-                    .spacing(7)
-                    .align_y(Alignment::Center),
+                    .spacing(6),
                 )
                 .padding([7, 12])
                 .width(Length::Fill)
@@ -6339,43 +8012,60 @@ impl SkillsManagerApp {
         }
 
         if let Some((banner, is_err)) = &self.status_banner {
+            has_notices = true;
             let (fg, bg) = if *is_err {
                 (tokens.danger, tokens.danger_soft)
             } else {
                 (tokens.success, tokens.success_soft)
             };
-            root = root.push(
-                container(
-                    row![
-                        ui_text(banner).size(12).color(fg),
-                        Space::with_width(Length::Fill),
-                        button(ui_icon(UiIcon::X, 11.0, fg))
-                            .padding([4, 6])
-                            .style(ghost_action_button_style(tokens))
-                            .on_press(Message::DismissBanner),
-                    ]
-                    .align_y(Alignment::Center),
-                )
-                .padding([7, 12])
-                .width(Length::Fill)
-                .style(badge_style(bg, fg)),
+            let mut banner_col = column![row![
+                ui_text(banner).size(12).color(fg),
+                Space::with_width(Length::Fill),
+                button(ui_icon(UiIcon::X, 11.0, fg))
+                    .padding([4, 6])
+                    .style(ghost_action_button_style(tokens))
+                    .on_press(Message::DismissBanner),
+            ]
+            .align_y(Alignment::Center)]
+            .spacing(5);
+            if !*is_err {
+                if let Some(set_at) = self.status_banner_set_at {
+                    let elapsed = self
+                        .anim_now
+                        .saturating_duration_since(set_at)
+                        .as_secs_f32();
+                    let remaining = (1.0 - elapsed / 4.5).clamp(0.0, 1.0);
+                    banner_col = banner_col.push(countdown_hairline(tokens, remaining, fg));
+                }
+            }
+            notices = notices.push(
+                container(banner_col)
+                    .padding([7, 12])
+                    .width(Length::Fill)
+                    .style(badge_style(bg, fg)),
             );
         }
 
-        match &self.nav {
-            MainNav::Matrix => {
-                root = root.push(matrix::view_matrix(self, tokens, s));
-            }
-            MainNav::SkillStore => {
-                root = root.push(store::view_skill_store(self, tokens, s));
-            }
-            MainNav::McpStore => {
-                root = root.push(store::view_mcp_store(self, tokens, s));
-            }
-            MainNav::Settings => {
-                root = root.push(settings::view_settings_page(self, tokens, s));
-            }
+        let notices_slot = container(notices)
+            .width(Length::Fill)
+            .padding(if has_notices {
+                iced::Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 12.0,
+                    left: 0.0,
+                }
+            } else {
+                iced::Padding::ZERO
+            });
+
+        let page_content: Element<'a, Message> = match &self.nav {
+            MainNav::Matrix => matrix::view_matrix(self, tokens, s),
+            MainNav::SkillStore => store::view_skill_store(self, tokens, s),
+            MainNav::McpStore => store::view_mcp_store(self, tokens, s),
+            MainNav::Settings => settings::view_settings_page(self, tokens, s),
             MainNav::Agent(agent_id) => {
+                let mut agent_col = column![].spacing(12).height(Length::Fill);
                 if let Some(agent) = self.snapshot.agents.iter().find(|a| &a.id == agent_id) {
                     let agent_skills_cnt = self
                         .snapshot
@@ -6556,7 +8246,7 @@ impl SkillsManagerApp {
                         .width(Length::Fill)
                         .style(hero_panel_style(tokens));
 
-                    root = root.push(hero_card);
+                    agent_col = agent_col.push(hero_card);
 
                     let search_ph = match self.agent_tab {
                         AgentTab::Skills => s.search_placeholder,
@@ -6605,7 +8295,7 @@ impl SkillsManagerApp {
                     .spacing(8)
                     .align_y(Alignment::Center);
 
-                    root = root.push(tabs_row);
+                    agent_col = agent_col.push(tabs_row);
 
                     match self.agent_tab {
                         AgentTab::Skills => {
@@ -6613,7 +8303,15 @@ impl SkillsManagerApp {
                             let visible_total = visible_skills.len();
                             let selected_visible = visible_skills
                                 .iter()
-                                .filter(|sk| self.batch_selected_paths.contains(&sk.path))
+                                .filter(|sk| {
+                                    self.batch_selected_keys
+                                        .contains(&(sk.agent_id.clone(), sk.path.clone()))
+                                })
+                                .count();
+                            let selected_for_agent = self
+                                .batch_selected_keys
+                                .iter()
+                                .filter(|(aid, _)| aid == &agent.id)
                                 .count();
 
                             let filter_seg = container(
@@ -6663,7 +8361,7 @@ impl SkillsManagerApp {
                             let mut clear_sel_btn = button(text(s.btn_deselect_all).size(11))
                                 .padding([5, 10])
                                 .style(ghost_action_button_style(tokens));
-                            if !self.batch_selected_paths.is_empty() {
+                            if selected_for_agent > 0 {
                                 clear_sel_btn =
                                     clear_sel_btn.on_press(Message::ClearSkillBatchSelect);
                             }
@@ -6677,18 +8375,30 @@ impl SkillsManagerApp {
                             .spacing(7)
                             .align_y(Alignment::Center);
 
-                            if !self.batch_selected_paths.is_empty() {
+                            if selected_for_agent > 0 {
+                                let deletable_count = self
+                                    .snapshot
+                                    .skills
+                                    .iter()
+                                    .filter(|sk| {
+                                        sk.agent_id == agent.id
+                                            && self
+                                                .batch_selected_keys
+                                                .contains(&(sk.agent_id.clone(), sk.path.clone()))
+                                            && !sk.origin.is_read_only()
+                                    })
+                                    .count();
                                 filter_row = filter_row.push(
                                     button(
                                         row![
                                             ui_icon(UiIcon::Copy, 12.0, tokens.primary_fg),
                                             text(format!(
                                                 "{} ({})",
-                                                s.btn_batch_copy,
-                                                self.batch_selected_paths.len()
+                                                s.btn_batch_copy, selected_for_agent
                                             ))
                                             .size(12)
-                                            .font(FONT_UI_BOLD),
+                                            .font(FONT_UI_BOLD)
+                                            .wrapping(text::Wrapping::None),
                                         ]
                                         .spacing(5)
                                         .align_y(Alignment::Center),
@@ -6697,18 +8407,47 @@ impl SkillsManagerApp {
                                     .style(primary_button_style(tokens))
                                     .on_press(Message::OpenBatchCopyModal),
                                 );
+                                if deletable_count > 0 {
+                                    let mut del_btn = button(
+                                        row![
+                                            ui_icon(UiIcon::Trash, 12.0, tokens.danger),
+                                            text(format!(
+                                                "{} ({deletable_count})",
+                                                s.btn_batch_delete
+                                            ))
+                                            .size(12)
+                                            .font(FONT_UI_BOLD)
+                                            .wrapping(text::Wrapping::None),
+                                        ]
+                                        .spacing(5)
+                                        .align_y(Alignment::Center),
+                                    )
+                                    .padding([6, 13])
+                                    .style(danger_button_style(tokens));
+                                    if !self.batch_delete_in_progress {
+                                        del_btn = del_btn.on_press(Message::OpenBatchDeleteModal);
+                                    }
+                                    filter_row = filter_row.push(del_btn);
+                                }
                             }
 
-                            root = root.push(filter_row);
-                            root = root.push(self.view_agent_skills_list(tokens, s, &agent.id));
+                            agent_col = agent_col.push(filter_row);
+                            agent_col =
+                                agent_col.push(self.view_agent_skills_list(tokens, s, &agent.id));
                         }
                         AgentTab::Mcp => {
-                            root = root.push(mcp::view_agent_mcp_panel(self, tokens, s, agent));
+                            agent_col =
+                                agent_col.push(mcp::view_agent_mcp_panel(self, tokens, s, agent));
                         }
                     }
                 }
+                agent_col.into()
             }
-        }
+        };
+
+        let root = column![notices_slot, page_content]
+            .padding(18)
+            .height(Length::Fill);
 
         container(root)
             .width(Length::Fill)
@@ -6747,7 +8486,9 @@ impl SkillsManagerApp {
                 .selected_skill_key
                 .as_ref()
                 .is_some_and(|(aid, p)| aid == &skill.agent_id && p == &skill.path);
-            let batch_checked = self.batch_selected_paths.contains(&skill.path);
+            let batch_checked = self
+                .batch_selected_keys
+                .contains(&(skill.agent_id.clone(), skill.path.clone()));
             let has_diff = self
                 .skill_diffs
                 .get(&skill.canonical_key())
@@ -6775,17 +8516,37 @@ impl SkillsManagerApp {
             .spacing(6)
             .align_y(Alignment::Center);
 
-            if matches!(skill.origin, SkillOrigin::Symlink { .. }) {
-                badge_row = badge_row.push(
-                    container(
-                        text(s.badge_symlink)
-                            .size(10)
-                            .color(tokens.text_secondary)
-                            .wrapping(text::Wrapping::None),
-                    )
-                    .padding([2, 7])
-                    .style(pill_badge_style(tokens.bg_recessed, tokens.border_strong)),
-                );
+            match &skill.origin {
+                SkillOrigin::Managed { link_kind, .. } => {
+                    let lbl = match (skill.enabled, link_kind) {
+                        (true, Some(LinkKind::Symlink)) => s.badge_managed_symlink,
+                        (true, Some(LinkKind::Junction)) => s.badge_managed_junction,
+                        _ => s.badge_managed,
+                    };
+                    badge_row = badge_row.push(
+                        container(
+                            text(lbl)
+                                .size(10)
+                                .color(tokens.accent)
+                                .wrapping(text::Wrapping::None),
+                        )
+                        .padding([2, 7])
+                        .style(pill_badge_style(tokens.accent_soft, tokens.accent)),
+                    );
+                }
+                SkillOrigin::Symlink { .. } => {
+                    badge_row = badge_row.push(
+                        container(
+                            text(s.badge_symlink)
+                                .size(10)
+                                .color(tokens.text_secondary)
+                                .wrapping(text::Wrapping::None),
+                        )
+                        .padding([2, 7])
+                        .style(pill_badge_style(tokens.bg_recessed, tokens.border_strong)),
+                    );
+                }
+                _ => {}
             }
             if has_diff && !skill.origin.is_read_only() {
                 badge_row = badge_row.push(
@@ -6920,7 +8681,7 @@ impl SkillsManagerApp {
                         .style(subtle_button_style(tokens, false))
                         .on_press(Message::AcceptSuggestedSkillMatch {
                             skill: skill.clone(),
-                            item: item.clone(),
+                            item: item.as_ref().clone(),
                         }),
                     );
                 }
@@ -6994,7 +8755,10 @@ impl SkillsManagerApp {
                 button(check_box)
                     .padding([4, 4])
                     .style(nav_button_style(tokens, false))
-                    .on_press(Message::ToggleSkillBatchSelect(skill.path.clone())),
+                    .on_press(Message::ToggleSkillBatchSelect(
+                        skill.agent_id.clone(),
+                        skill.path.clone(),
+                    )),
                 info_btn,
                 action_row,
             ]
@@ -7025,12 +8789,17 @@ impl SkillsManagerApp {
             .snapshot
             .skills
             .iter()
+            .chain(self.snapshot.hub_only_skills.iter())
             .find(|sk| &sk.agent_id == agent_id && &sk.path == path)?;
 
         let origin_str = match &skill.origin {
             SkillOrigin::Native => "Native Directory".to_string(),
             SkillOrigin::PluginReadOnly { plugin_name } => format!("Plugin (RO): {plugin_name}"),
             SkillOrigin::Symlink { target } => format!("Symlink -> {}", target.display()),
+            SkillOrigin::Managed { target, link_kind } => {
+                let kind_lbl = link_kind.map(|k| k.label()).unwrap_or("Disabled");
+                format!("Managed Hub ({kind_lbl}) -> {}", target.display())
+            }
         };
 
         let hash_short = if skill.content_hash.len() >= 12 {
@@ -7218,7 +8987,7 @@ impl SkillsManagerApp {
                                     .style(subtle_button_style(tokens, false))
                                     .on_press(Message::AcceptSuggestedSkillMatch {
                                         skill: skill.clone(),
-                                        item: item.clone(),
+                                        item: item.as_ref().clone(),
                                     }),
                             ]
                             .align_y(Alignment::Center),
@@ -7296,4 +9065,150 @@ fn parse_kv_lines(raw: &str) -> BTreeMap<String, String> {
         }
     }
     map
+}
+
+/// 将 MCP stdio 参数数组格式化为单行输入框文本（含空格或引号的参数自动加双引号保护，保留 Windows 路径反斜杠）
+fn format_args_for_input(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            let needs_quote = arg.is_empty()
+                || arg
+                    .chars()
+                    .any(|c| c.is_whitespace() || c == '"' || c == '\'');
+            if !needs_quote {
+                return arg.clone();
+            }
+            let mut out = String::with_capacity(arg.len() + 2);
+            out.push('"');
+            let mut backslashes = 0usize;
+            for ch in arg.chars() {
+                if ch == '\\' {
+                    backslashes += 1;
+                } else if ch == '"' {
+                    for _ in 0..(backslashes * 2 + 1) {
+                        out.push('\\');
+                    }
+                    out.push('"');
+                    backslashes = 0;
+                } else {
+                    for _ in 0..backslashes {
+                        out.push('\\');
+                    }
+                    backslashes = 0;
+                    out.push(ch);
+                }
+            }
+            for _ in 0..(backslashes * 2) {
+                out.push('\\');
+            }
+            out.push('"');
+            out
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 解析 MCP stdio 单行参数输入框文本（支持双引号、单引号与转义引号，兼容 Windows 反斜杠路径）
+fn parse_args_from_input(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut chars = raw.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                let mut bs = 1usize;
+                while chars.peek() == Some(&'\\') {
+                    chars.next();
+                    bs += 1;
+                }
+                if chars.peek() == Some(&'"') {
+                    for _ in 0..(bs / 2) {
+                        current.push('\\');
+                    }
+                    if bs % 2 == 1 {
+                        chars.next();
+                        current.push('"');
+                    } else {
+                        chars.next();
+                        in_double = false;
+                    }
+                } else {
+                    for _ in 0..bs {
+                        current.push('\\');
+                    }
+                }
+            } else if ch == '"' {
+                in_double = false;
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+
+        if ch.is_whitespace() {
+            if in_token {
+                out.push(std::mem::take(&mut current));
+                in_token = false;
+            }
+        } else if ch == '"' {
+            in_token = true;
+            in_double = true;
+        } else if ch == '\'' {
+            in_token = true;
+            in_single = true;
+        } else {
+            in_token = true;
+            current.push(ch);
+        }
+    }
+    if in_token {
+        out.push(current);
+    }
+    out
+}
+
+#[cfg(test)]
+mod app_tests {
+    use super::{format_args_for_input, parse_args_from_input};
+
+    #[test]
+    fn mcp_args_roundtrip_preserves_spaces_quotes_and_windows_paths() {
+        let original = vec![
+            "-y".to_string(),
+            "@modelcontextprotocol/server-filesystem".to_string(),
+            r"C:\Program Files\My Workspace\docs".to_string(),
+            "--label=hello world".to_string(),
+            r#"say "hi""#.to_string(),
+            r"C:\trailing\slash\".to_string(),
+        ];
+        let formatted = format_args_for_input(&original);
+        let parsed = parse_args_from_input(&formatted);
+        assert_eq!(parsed, original);
+    }
+
+    #[test]
+    fn mcp_args_parser_supports_single_and_double_quotes() {
+        let parsed = parse_args_from_input(r#"--dir 'C:\Users\Alice Smith\proj' --flag="a b" plain"#);
+        assert_eq!(
+            parsed,
+            vec![
+                "--dir",
+                r"C:\Users\Alice Smith\proj",
+                "--flag=a b",
+                "plain",
+            ]
+        );
+    }
 }

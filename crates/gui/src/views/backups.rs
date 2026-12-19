@@ -1,105 +1,20 @@
-use crate::app::{BackupTypeFilter, Message, SkillsManagerApp};
+use crate::app::{Message, SkillsManagerApp};
 use crate::i18n::Strings;
-use crate::icons::{agent_brand_badge, empty_hub_illustration, ui_icon, UiIcon};
+use crate::icons::{empty_hub_illustration, ui_icon, UiIcon};
 use crate::theme::{
     danger_button_style, ghost_danger_button_style, hero_panel_style, mono_text, pill_badge_style,
-    recessed_track_style, segmented_button_style, subtle_button_style, surface_card_style, ui_text,
-    UiTokens, FONT_UI_BOLD,
+    subtle_button_style, surface_card_style, ui_text, UiTokens, FONT_UI_BOLD,
 };
 use chrono::Local;
-use iced::widget::{button, column, container, row, text, Space};
+use iced::widget::{button, column, container, row, text};
 use iced::{Alignment, Element, Length};
-use skills_manager_core::BackupKind;
 
-/// 滚动快照备份与一键回滚区（嵌入设置页「数据与快照」分组，支持类型筛选与安全清空）
+/// 手动备份记录列表与一键恢复区（嵌入设置页「数据与备份」分组，已移除滚动快照功能）
 pub fn view_backups<'a>(
     app: &'a SkillsManagerApp,
     tokens: UiTokens,
     s: Strings,
 ) -> Element<'a, Message> {
-    let filter_seg = container(
-        row![
-            button(
-                text(s.filter_backup_all)
-                    .size(11)
-                    .wrapping(text::Wrapping::None),
-            )
-            .padding([4, 11])
-            .style(segmented_button_style(
-                tokens,
-                app.backup_type_filter == BackupTypeFilter::All
-            ))
-            .on_press(Message::SetBackupTypeFilter(BackupTypeFilter::All)),
-            button(
-                text(s.filter_backup_mcp)
-                    .size(11)
-                    .wrapping(text::Wrapping::None),
-            )
-            .padding([4, 11])
-            .style(segmented_button_style(
-                tokens,
-                app.backup_type_filter == BackupTypeFilter::McpConfig
-            ))
-            .on_press(Message::SetBackupTypeFilter(BackupTypeFilter::McpConfig)),
-            button(
-                text(s.filter_backup_skill)
-                    .size(11)
-                    .wrapping(text::Wrapping::None),
-            )
-            .padding([4, 11])
-            .style(segmented_button_style(
-                tokens,
-                app.backup_type_filter == BackupTypeFilter::SkillDirectory
-            ))
-            .on_press(Message::SetBackupTypeFilter(
-                BackupTypeFilter::SkillDirectory
-            )),
-            button(
-                text(s.filter_backup_manual)
-                    .size(11)
-                    .wrapping(text::Wrapping::None),
-            )
-            .padding([4, 11])
-            .style(segmented_button_style(
-                tokens,
-                app.backup_type_filter == BackupTypeFilter::ManualBundle
-            ))
-            .on_press(Message::SetBackupTypeFilter(BackupTypeFilter::ManualBundle)),
-        ]
-        .spacing(3),
-    )
-    .padding(3)
-    .style(recessed_track_style(tokens));
-
-    let retention_seg = container(
-        row![
-            button(mono_text("10").size(11))
-                .padding([4, 11])
-                .style(segmented_button_style(
-                    tokens,
-                    app.settings.max_backups == 10
-                ))
-                .on_press(Message::SetMaxBackups(10)),
-            button(mono_text("20").size(11))
-                .padding([4, 11])
-                .style(segmented_button_style(
-                    tokens,
-                    app.settings.max_backups == 20
-                ))
-                .on_press(Message::SetMaxBackups(20)),
-            button(mono_text("50").size(11))
-                .padding([4, 11])
-                .style(segmented_button_style(
-                    tokens,
-                    app.settings.max_backups == 50
-                ))
-                .on_press(Message::SetMaxBackups(50)),
-        ]
-        .spacing(3),
-    )
-    .padding(3)
-    .style(recessed_track_style(tokens));
-
     let mut right_actions = row![
         button(
             row![
@@ -161,48 +76,22 @@ pub fn view_backups<'a>(
         }
     }
 
-    let top_row = row![
-        text(s.backups_subtitle)
-            .size(12)
-            .color(tokens.text_muted)
-            .width(Length::Fill),
-        right_actions,
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center);
-
     let bar_card = container(
-        column![
-            top_row,
-            row![
-                filter_seg,
-                Space::with_width(Length::Fill),
-                text(s.backups_retention_label)
-                    .size(11)
-                    .color(tokens.text_secondary),
-                retention_seg,
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+        row![
+            text(s.backups_subtitle)
+                .size(12)
+                .color(tokens.text_muted)
+                .width(Length::Fill),
+            right_actions,
         ]
-        .spacing(10),
+        .spacing(10)
+        .align_y(Alignment::Center),
     )
     .padding([12, 16])
     .width(Length::Fill)
     .style(hero_panel_style(tokens));
 
-    let filtered: Vec<_> = app
-        .backups
-        .iter()
-        .filter(|bk| match app.backup_type_filter {
-            BackupTypeFilter::All => true,
-            BackupTypeFilter::McpConfig => bk.kind == BackupKind::McpConfig,
-            BackupTypeFilter::SkillDirectory => bk.kind == BackupKind::SkillDirectory,
-            BackupTypeFilter::ManualBundle => bk.kind == BackupKind::ManualBundle,
-        })
-        .collect();
-
-    let body: Element<'a, Message> = if filtered.is_empty() {
+    let body: Element<'a, Message> = if app.backups.is_empty() {
         container(
             column![
                 empty_hub_illustration(180.0, tokens),
@@ -218,58 +107,31 @@ pub fn view_backups<'a>(
         .into()
     } else {
         let mut list = column![].spacing(8);
-        for bk in filtered {
-            let is_manual = bk.kind == BackupKind::ManualBundle;
-            let kind_lbl = match bk.kind {
-                BackupKind::McpConfig => s.filter_backup_mcp,
-                BackupKind::SkillDirectory => s.filter_backup_skill,
-                BackupKind::ManualBundle => s.filter_backup_manual,
-            };
+        for bk in &app.backups {
             let local_time = bk
                 .created_at
                 .with_timezone(&Local)
                 .format("%Y-%m-%d %H:%M:%S")
                 .to_string();
 
-            let badge_bg = if is_manual {
-                tokens.accent_soft
-            } else {
-                tokens.bg_recessed
-            };
-            let badge_fg = if is_manual {
-                tokens.accent
-            } else {
-                tokens.text_secondary
-            };
-            let badge_border = if is_manual {
-                tokens.accent
-            } else {
-                tokens.border_strong
-            };
-
-            let leading_icon: Element<'a, Message> = if is_manual {
-                container(ui_icon(UiIcon::Archive, 16.0, tokens.accent))
-                    .width(Length::Fixed(24.0))
-                    .height(Length::Fixed(24.0))
-                    .center_x(Length::Fixed(24.0))
-                    .center_y(Length::Fixed(24.0))
-                    .into()
-            } else {
-                agent_brand_badge(&bk.agent_id, tokens, 24.0, false)
-            };
+            let leading_icon = container(ui_icon(UiIcon::Archive, 16.0, tokens.accent))
+                .width(Length::Fixed(24.0))
+                .height(Length::Fixed(24.0))
+                .center_x(Length::Fixed(24.0))
+                .center_y(Length::Fixed(24.0));
 
             let info = row![
                 leading_icon,
                 column![
                     row![
                         container(
-                            mono_text(kind_lbl)
+                            mono_text(s.filter_backup_manual)
                                 .size(10)
-                                .color(badge_fg)
+                                .color(tokens.accent)
                                 .wrapping(text::Wrapping::None),
                         )
                         .padding([2, 7])
-                        .style(pill_badge_style(badge_bg, badge_border)),
+                        .style(pill_badge_style(tokens.accent_soft, tokens.accent)),
                         ui_text(&bk.description)
                             .size(13)
                             .font(FONT_UI_BOLD)
@@ -279,7 +141,7 @@ pub fn view_backups<'a>(
                     .align_y(Alignment::Center),
                     mono_text(format!(
                         "{local_time}   ·   {}",
-                        bk.original_path.display()
+                        bk.backup_path.display()
                     ))
                     .size(10)
                     .color(tokens.text_muted),
